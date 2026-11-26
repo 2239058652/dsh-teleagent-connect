@@ -59,22 +59,23 @@ export interface TeleAgentModel {
  * 来源：网页版 `GET /api/v1/model-options`（2026-11-26，`context_limit: null`
  * 官方不公布窗口）+ anbulang/dsh-connect-teleagent 的模型表。
  *
- * ⚠ 上下文窗口的数字**不是官方值**，可信度分三档：
+ * ⚠ 上下文窗口的数字**不是官方 API 公布的**（`context_limit: null`），可信度分三档：
  *   - `chat-nano` **262144（256K）**：2026-11-26 实测确认 —— 发 262145 token
  *     被 400 拒绝，报错原文「maximum context length is 262144 tokens」
  *     （被拒请求不计费）。报错公式为 input + requested_output ≤ max，
  *     所以 256K 是**输入+输出总量**。
  *   - `chat-lite` 262144：同档推断（轻量不可能比轻速还小），未实测。
- *   - `chat-pro` / `chat-flagship` / `chat-flash` 400K：anbulang 表格值，
- *     未实测（超限探针若被接受会烧 40 万+ token 计费）。真实值只会更大
- *     或相等，声明 400K 对 DSH 是安全侧（最多提前压缩历史）。
+ *   - `chat-pro` / `chat-flagship` / `chat-flash` **1M**：云电脑客户端的
+ *     「模型设置」页对「预置模型 3 模型」显示「上下文长度 1M」（官方 UI，
+ *     2026-11-26）。⚠ 该值是个下拉框——若上下文长度按请求可选，API 裸请求
+ *     的默认档位可能低于 1M；若日后出现 >400K 的 400 报错，回来查这个参数。
  *
  * ⚠ `model` 字段直接用官方 id；实测 5 个 id 全部可用（每个都发过真实请求）。
  */
 export const MODELS: readonly TeleAgentModel[] = [
-  { id: 'chat-pro', name: '智能', contextWindow: 400_000, maxTokens: 65_536, supportsImages: true, creditsRate: 0.6 },
-  { id: 'chat-flagship', name: '旗舰', contextWindow: 400_000, maxTokens: 65_536, supportsImages: false, creditsRate: 1.0 },
-  { id: 'chat-flash', name: '极速', contextWindow: 400_000, maxTokens: 65_536, supportsImages: true, creditsRate: 0.2 },
+  { id: 'chat-pro', name: '智能', contextWindow: 1_000_000, maxTokens: 65_536, supportsImages: true, creditsRate: 0.6 },
+  { id: 'chat-flagship', name: '旗舰', contextWindow: 1_000_000, maxTokens: 65_536, supportsImages: false, creditsRate: 1.0 },
+  { id: 'chat-flash', name: '极速', contextWindow: 1_000_000, maxTokens: 65_536, supportsImages: true, creditsRate: 0.2 },
   { id: 'chat-lite', name: '轻量', contextWindow: 262_144, maxTokens: 65_536, supportsImages: false, creditsRate: 0.5 },
   { id: 'chat-nano', name: '轻速', contextWindow: 262_144, maxTokens: 65_536, supportsImages: false, creditsRate: 0.1 },
 ]
