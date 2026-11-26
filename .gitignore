@@ -1,0 +1,21 @@
+# 依赖
+node_modules/
+
+# 本地凭证 / 登录态（任何情况下都不进仓库）
+.teleagent-auth.json
+.teleagent-models.json
+.teleagent-models.json.*
+.env
+*.local
+
+# 构建中间产物
+*.tsbuildinfo
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# 本地诊断：读本机 token.txt + 对拍签名，不进仓库
+test/local-check.mjs

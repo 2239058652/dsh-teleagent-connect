@@ -1,0 +1,185 @@
+/**
+ * TeleAgent 云网关请求签名 —— 修正版 `v1` 协议（两轮嵌套 HMAC-SHA256，小写 hex）。
+ *
+ *   K        = X-Token（`<tenant>:<JWT>` 形状）去掉 tenant 后 JWT 的第 3 段
+ *   m1       = ["superagent-auth-v1", token, installId, tsSec, nonce].join("/")
+ *   sig1     = hex(HMAC_SHA256(K, m1))
+ *   bodyHash = hex(SHA256(实际发送的请求体原始字节))
+ *   m2       = ["superagent-auth-v1", METHOD, signPath, tsSec, nonce,
+ *               appVersion, bodyHash].join("\n")
+ *   sig2     = hex(HMAC_SHA256(sig1, m2))  => X-Superagent-Signature
+ *
+ * 实测过的坑（2026-11-26 本插件用网页版 X-Token 复现整条链路成功）：
+ *   - 第一轮分隔符是 `/`，第二轮是 `\n` —— 两者不同，是最容易踩的坑；
+ *   - 密钥是 JWT 签名段，不是 channel apiKey，也不是什么服务端下发的 session key；
+ *   - 时间戳是 unix **秒**（10 位）；毫秒会回 40103 时间不同步；
+ *   - body 哈希必须覆盖**实际发送**的字节：签名与 fetch 用同一个字符串，
+ *     绝不能签完再重新序列化；
+ *   - 头里的版本是 `v1`（X-Superagent-Sign-Version），消息里的方案常量是
+ *     `superagent-auth-v1` —— 两个不同的字符串；
+ *   - 编码是小写 hex（不是 base64url）；
+ *   - nonce 是带连字符的 UUID，在 m1、m2 和头里复用同一个值；
+ *   - `X-SA-*` 那组头完全不发：云网关不验它，发了只是噪声。
+ *
+ * 协议出处：alvinhuang0509-design/dsh-connect-teleagent（MIT），
+ * 参考 liao96312/teleagent-proxy 的 docs/signature-algorithms.md。
+ *
+ * @module dsh-teleagent-connect/sign
+ */
+
+import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto'
+import {
+  API_BASE,
+  APP_VERSION,
+  CHANNEL_API_KEY,
+  INFER_PATH,
+  ROUTE_TARGET,
+  SIGN_PATH,
+  SIGN_SCHEME,
+  SIGN_VERSION,
+  USER_AGENT,
+} from './constants.ts'
+
+/** 内核 tracking id 用的 base62 字母表。 */
+const B62 = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'
+
+function base62(n: number): string {
+  let s = ''
+  for (let i = 0; i < n; i++) s += B62[randomBytes(1)[0] % 62]
+  return s
+}
+
+/** 内核形状的 `<prefix>_<12hex><14base62>` tracking id（如 `ses_…`）。签名不校验它。 */
+export function trackingId(prefix: string): string {
+  const ms = Date.now()
+  const inv = (~ms) >>> 0
+  const hex = ((inv.toString(16)) + randomBytes(3).toString('hex')).slice(0, 12).padEnd(12, '0')
+  return `${prefix}_${hex}${base62(14)}`
+}
+
+/** UUIDv7，对应内核的 X-Request-Id 形态。签名不校验它。 */
+export function uuidv7(): string {
+  const b = randomBytes(16)
+  const ms = Date.now()
+  b.writeBigUInt64BE(BigInt(ms), 0)
+  b[6] = (b[6] & 0x0f) | 0x70
+  b[8] = (b[8] & 0x3f) | 0x80
+  const h = b.toString('hex')
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`
+}
+
+/** 从 `<tenant>:<JWT>` 形状的 X-Token 里提取 HMAC 密钥（JWT 第 3 段）。 */
+export function signingKeyOf(token: string): string {
+  const jwt = token.includes(':') ? token.split(':').slice(1).join(':') : token
+  const parts = jwt.split('.')
+  if (parts.length < 3 || parts[2] === '') {
+    throw new Error('teleagent: X-Token 不是 <tenant>:<JWT> 形状，无法提取签名密钥')
+  }
+  return parts[2]
+}
+
+/** 计算 v1 `X-Superagent-Signature`（64 位小写 hex）。 */
+export function computeSignature(args: {
+  token: string
+  installId: string
+  tsSec: number
+  nonce: string
+  /** 实际发送的请求体原始字节 */
+  body: string | Buffer
+  method?: string
+  signPath?: string
+  appVersion?: string
+}): string {
+  const { token, installId, tsSec, nonce, body } = args
+  const method = (args.method ?? 'POST').toUpperCase()
+  const signPath = args.signPath ?? SIGN_PATH
+  const appVersion = args.appVersion ?? APP_VERSION
+  const K = signingKeyOf(token)
+
+  // 第一轮：`/` 分隔，密钥是 JWT 签名段
+  const m1 = [SIGN_SCHEME, token, installId, String(tsSec), nonce].join('/')
+  const sig1 = createHmac('sha256', K).update(m1, 'utf8').digest('hex')
+
+  // 第二轮：`\n` 分隔，密钥是第一轮的 hex **字符串**
+  const bodyBuf = Buffer.isBuffer(body) ? body : Buffer.from(body, 'utf8')
+  const bodyHash = createHash('sha256').update(bodyBuf).digest('hex')
+  const m2 = [SIGN_SCHEME, method, signPath, String(tsSec), nonce, appVersion, bodyHash].join('\n')
+  return createHmac('sha256', sig1).update(m2, 'utf8').digest('hex')
+}
+
+/** 登录凭据（与 auth.ts 的存储形状一致）。 */
+export interface SignCredential {
+  token: string
+  device_id?: string
+  install_id?: string
+}
+
+/**
+ * 组装一条推理请求的完整头集合。
+ *
+ * ⚠ `body` 必须与传给 fetch 的字节完全一致：网关会重算 bodyHash。
+ *
+ * @param args.body 实际发送的请求体原始字符串/Buffer
+ */
+export function buildInferHeaders(args: {
+  credential: SignCredential
+  body: string | Buffer
+  method?: string
+  signPath?: string
+}): Record<string, string> {
+  const { credential, body } = args
+  const token = credential.token
+  if (token === undefined || token === '') throw new Error('teleagent: 缺少 X-Token，请先登录')
+
+  const installId = credential.install_id ?? ''
+  if (installId === '') throw new Error('teleagent: 缺少 installId（登录凭据不完整）')
+
+  const tsSec = Math.floor(Date.now() / 1000)
+  const nonce = randomUUID()
+  const signature = computeSignature({ token, installId, tsSec, nonce, body, method: args.method, signPath: args.signPath })
+
+  const sessionId = trackingId('ses')
+  const headers: Record<string, string> = {
+    'accept': 'text/event-stream',
+    'authorization': `Bearer ${CHANNEL_API_KEY}`,
+    'cache-control': 'no-cache',
+    'content-type': 'application/json',
+    'user-agent': USER_AGENT,
+    'x-app-version': APP_VERSION,
+    'x-message-id': trackingId('msg'),
+    'x-request-id': uuidv7(),
+    'x-route-target': ROUTE_TARGET,
+    'x-session-id': sessionId,
+    'x-superagent-nonce': nonce,
+    'x-superagent-sign-version': SIGN_VERSION,
+    'x-superagent-signature': signature,
+    'x-superagent-timestamp': String(tsSec),
+    'x-teleai-client-type': 'desktop',
+    'x-teleai-root-session-id': sessionId,
+    'x-teleai-run-unit-type': 'agent_loop',
+    'x-teleai-upstream-request-id': randomUUID(),
+    'x-token': token,
+  }
+  if (credential.device_id !== undefined) headers['x-superagent-device-id'] = credential.device_id
+  if (installId !== '') headers['x-superagent-install-id'] = installId
+  return headers
+}
+
+/** 业务端点头（user_info / 积分 / 签到）—— 只带 X-Token，**不签名**。 */
+export function buildBusinessHeaders(credential: SignCredential): Record<string, string> {
+  const headers: Record<string, string> = {
+    'accept': 'application/json',
+    'x-token': credential.token,
+    'x-app-version': APP_VERSION,
+    'x-superagent-timestamp': String(Math.floor(Date.now() / 1000)),
+    'x-superagent-nonce': randomUUID(),
+    'x-route-target': ROUTE_TARGET,
+    'user-agent': USER_AGENT,
+  }
+  if (credential.device_id !== undefined) headers['x-superagent-device-id'] = credential.device_id
+  if (credential.install_id !== undefined) headers['x-superagent-install-id'] = credential.install_id
+  return headers
+}
+
+/** 推理端点完整 URL。 */
+export const INFER_URL = API_BASE + INFER_PATH

@@ -1,0 +1,8 @@
+# dsh-teleagent-connect bundle patch.
+#
+# 一行 insert 即挂载 Host 半身。模型路由（llm-pi-ai 的 teleagent 提供方）由
+# lib/index.mjs 在 apply 时注册，不需要额外的浏览器半身配置。
+- insert:
+    - id: llm-teleagent
+      name: 'dsh-teleagent-connect'
+      config: {}

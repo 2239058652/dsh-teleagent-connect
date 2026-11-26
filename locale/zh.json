@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "天翼 TeleAgent",
+    "description": "把天翼 AI 星辰超级智能体（TeleAgent）的模型接进 DSH —— OpenAI 兼容直连、v1 签名，无服务端提示词注入。"
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "TeleAgent",
+    "description": "Bring TeleAgent (China Telecom Tianyi AI) models into DSH — OpenAI-compatible direct access with v1 request signing and no server-side prompt injection."
+  }
+}
