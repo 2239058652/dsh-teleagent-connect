@@ -36,9 +36,9 @@ async function writeJsonAtomic(path: string, value: unknown): Promise<void> {
     await writeFile(tmp, body, { mode: 0o600 })
     await chmod(tmp, 0o600).catch(() => {})
     await rename(tmp, path)
-  } catch {
+  } catch (error) {
     await unlink(tmp).catch(() => {})
-    await writeFile(path, body, { mode: 0o600 })
+    throw error
   }
 }
 
@@ -102,20 +102,16 @@ export class TeleAgentModelStore {
     return this.cached
   }
 
-  /** 写清单：先更新内存，再落盘。 */
+  /** 按调用顺序落盘；仅把成功的写入发布到内存。 */
   async save(ids: readonly string[]): Promise<void> {
     const next = sanitize(ids)
-    this.cached = next
-    this.loaded = true
     const body: StoreFile = { version: 1, disabledModels: next }
-    const run = this.writeChain.then(
-      () => writeJsonAtomic(this.path, body),
-      () => writeJsonAtomic(this.path, body),
-    )
-    this.writeChain = run.then(
-      () => undefined,
-      () => undefined,
-    )
+    const run = this.writeChain.then(async () => {
+      await writeJsonAtomic(this.path, body)
+      this.cached = next
+      this.loaded = true
+    })
+    this.writeChain = run.catch(() => {})
     await run
   }
 }

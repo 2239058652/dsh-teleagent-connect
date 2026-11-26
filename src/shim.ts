@@ -26,7 +26,6 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { once } from 'node:events'
-import { REQUEST_TIMEOUT_MS } from './constants.ts'
 import { buildInferHeaders, INFER_URL, type SignCredential } from './sign.ts'
 
 export interface ShimLogger {
@@ -93,8 +92,9 @@ export function createTeleAgentShim(options: ShimOptions): TeleAgentShim {
   let port = 0
 
   const ready = new Promise<void>((resolve, reject) => {
-    server = createServer((req, res) => {
+    const active = createServer((req, res) => {
       void handle(req, res).catch((err: unknown) => {
+        if (res.destroyed) return
         logger?.error('dsh-teleagent-connect: shim 处理请求失败', err)
         if (!res.headersSent) {
           sendJson(res, 500, { error: { type: 'internal', message: String((err as Error)?.message ?? err) } })
@@ -104,9 +104,10 @@ export function createTeleAgentShim(options: ShimOptions): TeleAgentShim {
       })
     })
 
-    server.on('error', reject)
-    server.listen(0, '127.0.0.1', () => {
-      const addr = server!.address()
+    server = active
+    active.on('error', reject)
+    active.listen(0, '127.0.0.1', () => {
+      const addr = active.address()
       if (addr === null || typeof addr === 'string') {
         reject(new Error('shim 监听失败'))
         return
@@ -147,32 +148,60 @@ export function createTeleAgentShim(options: ShimOptions): TeleAgentShim {
     const body = (await readBody(req)).toString('utf8')
     const headers = buildInferHeaders({ credential, body })
 
-    let upstream: Response
+    if (res.destroyed) return
+    const abort = new AbortController()
+    const onClose = (): void => abort.abort()
+    res.once('close', onClose)
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const clearIdle = (): void => clearTimeout(timer)
+    const waitFor = async <T>(pending: Promise<T>): Promise<T> => {
+      timer = setTimeout(() => abort.abort(new Error('TeleAgent 上游响应超时')), STREAM_IDLE_TIMEOUT_MS)
+      try {
+        return await pending
+      } finally {
+        clearIdle()
+      }
+    }
     try {
-      upstream = await fetch(INFER_URL, {
+      const upstream = await waitFor(fetch(INFER_URL, {
         method: 'POST',
         headers,
         body,
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-      })
+        signal: abort.signal,
+      }))
+      if (upstream.ok) {
+        await pipeThrough(upstream, res, abort.signal, waitFor)
+        return
+      }
+      await sendUpstreamError(upstream, res, waitFor)
     } catch (err) {
+      if (res.destroyed) return
+      if (res.headersSent) {
+        logger?.warn('dsh-teleagent-connect: 上游流中断', err)
+        res.destroy()
+        return
+      }
       sendJson(res, 503, {
         error: {
           type: 'upstream_unreachable',
           code: 'upstream_unreachable',
-          message: `连不上 TeleAgent 网关：${String((err as Error)?.message ?? err)}`,
+          message: `连不上 TeleAgent 网关：${String((abort.signal.reason as Error | undefined)?.message ?? (err as Error)?.message ?? err)}`,
         },
       })
-      return
+    } finally {
+      clearIdle()
+      res.off('close', onClose)
+      if (!res.writableEnded) abort.abort()
     }
+  }
 
-    if (upstream.ok) {
-      await pipeThrough(upstream, res)
-      return
-    }
-
-    // —— 错误分流：只读**错误**的 body（成功响应绝不读）——
-    const text = await upstream.text().catch(() => '')
+  async function sendUpstreamError(
+    upstream: Response,
+    res: ServerResponse,
+    waitFor: <T>(pending: Promise<T>) => Promise<T>,
+  ): Promise<void> {
+    // 错误路径读错误体；成功流始终逐块转发。
+    const text = await waitFor(upstream.text())
 
     if (upstream.status === 401 || /40104|40103|unsupported sign version|time.*sync|登录已过期|未登录/i.test(text)) {
       sendJson(res, 401, {
@@ -208,7 +237,12 @@ export function createTeleAgentShim(options: ShimOptions): TeleAgentShim {
    *
    * ⚠ 绝不在转发里解析/缓冲整条流 —— 字节原样写。
    */
-  async function pipeThrough(upstream: Response, res: ServerResponse): Promise<void> {
+  async function pipeThrough(
+    upstream: Response,
+    res: ServerResponse,
+    signal: AbortSignal,
+    waitFor: <T>(pending: Promise<T>) => Promise<T>,
+  ): Promise<void> {
     const headers: Record<string, string> = {}
     const ct = upstream.headers.get('content-type') ?? ''
     headers['content-type'] = ct === '' ? 'text/event-stream; charset=utf-8' : ct
@@ -218,23 +252,18 @@ export function createTeleAgentShim(options: ShimOptions): TeleAgentShim {
       res.end()
       return
     }
+    res.flushHeaders()
     const reader = upstream.body.getReader()
     try {
       while (true) {
-        const { done, value } = await reader.read()
+        signal.throwIfAborted()
+        const { done, value } = await waitFor(reader.read())
         if (done) break
-        if (value === undefined) continue
-        res.write(Buffer.from(value))
-      }
-    } catch (err) {
-      logger?.warn('dsh-teleagent-connect: 上游流中断', err)
-    } finally {
-      try {
-        await reader.cancel()
-      } catch {
-        /* 已关闭 */
+        if (value !== undefined && !res.write(value)) await once(res, 'drain', { signal })
       }
       res.end()
+    } finally {
+      void reader.cancel().catch(() => {})
     }
   }
 
@@ -243,10 +272,14 @@ export function createTeleAgentShim(options: ShimOptions): TeleAgentShim {
     baseUrl: () => `http://127.0.0.1:${port}`,
     token: () => token,
     close: async () => {
-      if (server === undefined) return
-      server.close()
-      await once(server, 'close').catch(() => {})
+      const active = server
+      if (active === undefined) return
       server = undefined
+      await ready.catch(() => {})
+      await new Promise<void>((resolve) => {
+        active.close(() => resolve())
+        active.closeAllConnections()
+      })
     },
   }
 }

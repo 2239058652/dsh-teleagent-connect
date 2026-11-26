@@ -83,6 +83,9 @@ export function apply(ctx: Context, _config: Record<string, never> = {}): void {
     let teleagent: TeleAgentAdapter | undefined
 
     const shim = createTeleAgentShim({ credentials, logger: ctx.logger })
+    ctx.effect(() => () => {
+      void shim.close().catch(() => {})
+    })
 
     try {
       await shim.ready
@@ -99,7 +102,6 @@ export function apply(ctx: Context, _config: Record<string, never> = {}): void {
       setBlocked: async (ids: string[]): Promise<void> => {
         // 先落盘，成功后再重建 provider：写失败时界面不能显示「已禁用」。
         await modelStore.save(ids)
-        reapply?.()
         announceModels()
       },
     }
@@ -143,10 +145,6 @@ export function apply(ctx: Context, _config: Record<string, never> = {}): void {
     // ── 同源路由（设置卡片）──────────────────────────────────────
     ctx.inject(['webServer'], (webCtx) => {
       registerTeleAgentRoutes(webCtx, { store, settings, logger: webCtx.logger })
-    })
-
-    ctx.effect(() => () => {
-      void shim.close().catch(() => {})
     })
 
     ctx.logger.info(

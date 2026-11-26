@@ -40,9 +40,6 @@ export const DAILY_LOGIN_TYPE = 'daily_login'
 export const ROUTE_TARGET = 'ops-gateway'
 export const USER_AGENT = 'super-agent/1.0'
 
-/** 上游请求超时。 */
-export const REQUEST_TIMEOUT_MS = 120_000
-
 /** 一个可选模型。 */
 export interface TeleAgentModel {
   /** 上游接受的模型 id（请求体里的 `model`） */
@@ -59,17 +56,27 @@ export interface TeleAgentModel {
 /**
  * 静态模型表。
  *
- * 来源：网页版 `GET /api/v1/model-options`（2026-11-26）+ anbulang/dsh-connect-teleagent
- * README 的模型表（与网关行为互相印证）。上下文/输出上限取自 anbulang 的实测值。
+ * 来源：网页版 `GET /api/v1/model-options`（2026-11-26，`context_limit: null`
+ * 官方不公布窗口）+ anbulang/dsh-connect-teleagent 的模型表。
  *
- * ⚠ `model` 字段直接用官方 id；网页版实测它们全部可用（chat-lite 已真请求验证）。
+ * ⚠ 上下文窗口的数字**不是官方值**，可信度分三档：
+ *   - `chat-nano` **262144（256K）**：2026-11-26 实测确认 —— 发 262145 token
+ *     被 400 拒绝，报错原文「maximum context length is 262144 tokens」
+ *     （被拒请求不计费）。报错公式为 input + requested_output ≤ max，
+ *     所以 256K 是**输入+输出总量**。
+ *   - `chat-lite` 262144：同档推断（轻量不可能比轻速还小），未实测。
+ *   - `chat-pro` / `chat-flagship` / `chat-flash` 400K：anbulang 表格值，
+ *     未实测（超限探针若被接受会烧 40 万+ token 计费）。真实值只会更大
+ *     或相等，声明 400K 对 DSH 是安全侧（最多提前压缩历史）。
+ *
+ * ⚠ `model` 字段直接用官方 id；实测 5 个 id 全部可用（每个都发过真实请求）。
  */
 export const MODELS: readonly TeleAgentModel[] = [
   { id: 'chat-pro', name: '智能', contextWindow: 400_000, maxTokens: 65_536, supportsImages: true, creditsRate: 0.6 },
   { id: 'chat-flagship', name: '旗舰', contextWindow: 400_000, maxTokens: 65_536, supportsImages: false, creditsRate: 1.0 },
   { id: 'chat-flash', name: '极速', contextWindow: 400_000, maxTokens: 65_536, supportsImages: true, creditsRate: 0.2 },
-  { id: 'chat-lite', name: '轻量', contextWindow: 100_000, maxTokens: 65_536, supportsImages: false, creditsRate: 0.5 },
-  { id: 'chat-nano', name: '轻速', contextWindow: 100_000, maxTokens: 65_536, supportsImages: false, creditsRate: 0.1 },
+  { id: 'chat-lite', name: '轻量', contextWindow: 262_144, maxTokens: 65_536, supportsImages: false, creditsRate: 0.5 },
+  { id: 'chat-nano', name: '轻速', contextWindow: 262_144, maxTokens: 65_536, supportsImages: false, creditsRate: 0.1 },
 ]
 
 /** 全部模型（展示顺序即此顺序）。 */

@@ -7,6 +7,10 @@ settings:
 importers:
 
   .:
+    dependencies:
+      '@earendil-works/pi-ai':
+        specifier: ^1.5.1
+        version: 1.6.0(@aws-sdk/credential-provider-node@3.972.99)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(ws@8.23.0)(zod@4.6.7)
     devDependencies:
       '@deepseek-ai/cordis':
         specifier: ^4.0.2
@@ -50,9 +54,6 @@ importers:
       '@deepseek-ai/schemastery':
         specifier: ^3.18.2
         version: 3.19.0
-      '@earendil-works/pi-ai':
-        specifier: ^1.5.1
-        version: 1.6.0(@aws-sdk/credential-provider-node@3.972.99)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(ws@8.23.0)(zod@4.6.7)
       '@types/node':
         specifier: ^22.20.4
         version: 22.20.6

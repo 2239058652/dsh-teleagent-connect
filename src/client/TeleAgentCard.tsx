@@ -124,6 +124,11 @@ function fmt(n: number): string {
   return `${n < 0 ? '-' : ''}${whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',')}`
 }
 
+async function requireOk(res: Response, fallback: string): Promise<void> {
+  const body = await res.json().catch(() => undefined) as { ok?: boolean; error?: string } | undefined
+  if (!res.ok || body?.ok !== true) throw new Error(body?.error ?? `${fallback}（HTTP ${res.status}）`)
+}
+
 export function TeleAgentCard(): React.JSX.Element {
   const [status, setStatus] = useState<StatusResponse | null>(null)
   const [wallet, setWallet] = useState<WalletResponse | null>(null)
@@ -136,6 +141,7 @@ export function TeleAgentCard(): React.JSX.Element {
   const refreshStatus = useCallback(async () => {
     try {
       const res = await fetch('/api/teleagent/status')
+      if (!res.ok) throw new Error(`无法读取 TeleAgent 状态（HTTP ${res.status}）`)
       setStatus((await res.json()) as StatusResponse)
     } catch (error) {
       setMessage({ type: 'err', text: error instanceof Error ? error.message : String(error) })
@@ -195,11 +201,15 @@ export function TeleAgentCard(): React.JSX.Element {
 
   const logout = useCallback(async () => {
     setBusy(true)
+    setMessage(null)
     try {
-      await fetch('/api/teleagent/logout', { method: 'POST' })
+      const res = await fetch('/api/teleagent/logout', { method: 'POST' })
+      await requireOk(res, '退出登录失败')
       setWallet(null)
       setMessage({ type: 'ok', text: '已退出登录。' })
       await refreshStatus()
+    } catch (error) {
+      setMessage({ type: 'err', text: error instanceof Error ? error.message : String(error) })
     } finally {
       setBusy(false)
     }
@@ -227,20 +237,21 @@ export function TeleAgentCard(): React.JSX.Element {
   const toggleModel = useCallback(
     async (id: string, disabled: boolean) => {
       setBusy(true)
+      setMessage(null)
       try {
         if (status === null) return
         const next = status.models
-          .map((m) => (m.id === id ? disabled : m.disabled))
-          .reduce<string[]>((acc, d, i) => {
-            if (d) acc.push(status.models[i].id)
-            return acc
-          }, [])
-        await fetch('/api/teleagent/status/options', {
+          .filter((model) => model.id === id ? disabled : model.disabled)
+          .map((model) => model.id)
+        const res = await fetch('/api/teleagent/status/options', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ disabledModels: next }),
         })
+        await requireOk(res, '模型开关保存失败')
         await refreshStatus()
+      } catch (error) {
+        setMessage({ type: 'err', text: error instanceof Error ? error.message : String(error) })
       } finally {
         setBusy(false)
       }

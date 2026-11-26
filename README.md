@@ -22,11 +22,15 @@ https://agent.teleai.com.cn/superCowork/sapi/api/v1/chat/completions
 
 | modelID | 名称 | 上下文 | 输出 | 图片 | 积分倍率 |
 |---|---|---|---|---|---|
-| `chat-pro` | 智能 | 400K | 65536 | ✅ | x0.6 |
-| `chat-flagship` | 旗舰 | 400K | 65536 | ❌ | x1.0 |
-| `chat-flash` | 极速 | 400K | 65536 | ✅ | x0.2 |
-| `chat-lite` | 轻量 | 100K | 65536 | ❌ | x0.5 |
-| `chat-nano` | 轻速 | 100K | 65536 | ❌ | x0.1 |
+| `chat-pro` | 智能（智能路由） | 400K* | 65536 | ✅ | x0.6 |
+| `chat-flagship` | 旗舰 | 400K* | 65536 | ❌ | x1.0 |
+| `chat-flash` | 极速 | 400K* | 65536 | ✅ | x0.2 |
+| `chat-lite` | 轻量 | 256K | 65536 | ❌ | x0.5 |
+| `chat-nano` | 轻速 | 256K（实测） | 65536 | ❌ | x0.1 |
+
+\* 400K 来自 anbulang 仓库，未实测（官方 `context_limit: null` 不公布）；
+256K 是实测值（2026-11-26 发 262145 token 被 400 拒绝，报错给出上限
+262144，被拒请求不计费）。窗口按 **输入+输出总量** 计。
 
 积分按 **tokens × 模型倍率** 计费；每天有签到积分可领（卡片里一键领取）。
 
