@@ -32,23 +32,20 @@ interface StatusResponse {
   models: ModelInfo[]
 }
 
-interface CreditBucket {
-  type: string
-  total: number
-  remaining: number
+interface BalanceInfo {
+  balance?: number
+  plan?: string
+  activities: { name: string; remaining?: number; total?: number; expireDays?: number }[]
 }
 
 interface CheckinStatus {
   claimed?: boolean
-  dailyClaimablePoints?: number
-  totalClaimDays?: number
-  totalClaimedPoints?: number
   buttonText?: string
 }
 
 interface WalletResponse {
   ok?: boolean
-  credits?: CreditBucket[]
+  balance?: BalanceInfo
   checkin?: CheckinStatus
   error?: string
 }
@@ -125,11 +122,6 @@ function fmt(n: number): string {
   if (!Number.isFinite(n)) return '0'
   const whole = String(Math.trunc(Math.abs(n)))
   return `${n < 0 ? '-' : ''}${whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',')}`
-}
-
-const BUCKET_LABEL: Record<string, string> = {
-  daily: '每日额度',
-  bonus: '赠送积分',
 }
 
 export function TeleAgentCard(): React.JSX.Element {
@@ -259,8 +251,8 @@ export function TeleAgentCard(): React.JSX.Element {
   const signedIn = status?.signedIn === true
   const models = status?.models ?? []
   const left = status?.expiresAt === undefined ? 0 : status.expiresAt - now
-  const credits = wallet?.credits ?? []
-  const totalRemaining = credits.reduce((acc, b) => acc + b.remaining, 0)
+  const balanceInfo = wallet?.balance
+  const balance = balanceInfo?.balance
   const checkin = wallet?.checkin
 
   return (
@@ -325,17 +317,20 @@ export function TeleAgentCard(): React.JSX.Element {
             {showLogin && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                 <div style={{ fontSize: 12, color: C.labelSecondary }}>
-                  1) 浏览器打开 <span style={{ ...MONO }}>agent.teleai.com.cn</span> 并登录
+                  三种粘贴方式任选其一，插件自动提取 x-token：
                   <br />
-                  2) DevTools → Network → 任一 <span style={{ ...MONO }}>/superCowork/sapi/</span> 请求
+                  ① 浏览器登录 <span style={{ ...MONO }}>agent.teleai.com.cn</span> 后，Network 里任一
+                  <span style={{ ...MONO }}> /superCowork/sapi/ </span>请求 → 右键 Copy as cURL，<b>整条粘贴</b>
                   <br />
-                  3) 复制请求头 <span style={{ ...MONO }}>X-Token</span> 的完整值（含 <span style={{ ...MONO }}>&lt;tenant&gt;:</span> 前缀）粘贴到下面
+                  ② 或只复制 Cookie 字符串（含 <span style={{ ...MONO }}>x-token=</span> 的那段）
+                  <br />
+                  ③ 或裸 X-Token（<span style={{ ...MONO }}>Em9xR4:eyJ…</span>）
                 </div>
                 <textarea
                   value={pasted}
                   onChange={(e) => setPasted(e.target.value)}
-                  placeholder="Emxxxxxx:eyJhbGciOiJIUzI1NiIs…"
-                  rows={3}
+                  placeholder="粘贴整条 cURL / cookie 字符串 / 裸 X-Token 均可"
+                  rows={4}
                   style={{ ...INPUT, resize: 'vertical' }}
                   disabled={busy}
                 />
@@ -357,11 +352,16 @@ export function TeleAgentCard(): React.JSX.Element {
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
               <div style={{ fontSize: 13, color: C.labelPrimary }}>
-                共 {fmt(totalRemaining)} 积分可用
+                {balance === undefined ? '—' : fmt(balance)} 积分可用
+                {balanceInfo?.plan !== undefined && (
+                  <span style={{ color: C.labelSecondary, marginLeft: 8, fontSize: 12 }}>{balanceInfo.plan}</span>
+                )}
               </div>
-              {credits.map((bucket) => (
-                <div key={bucket.type} style={{ fontSize: 12, color: C.labelSecondary }}>
-                  {BUCKET_LABEL[bucket.type] ?? bucket.type}：{fmt(bucket.remaining)} / {fmt(bucket.total)}
+              {balanceInfo?.activities.map((a) => (
+                <div key={a.name} style={{ fontSize: 12, color: C.labelSecondary }}>
+                  {a.name}：{a.remaining === undefined ? '—' : fmt(a.remaining)}
+                  {a.total !== undefined ? ` / ${fmt(a.total)}` : ''}
+                  {a.expireDays !== undefined ? ` · ${a.expireDays} 天后过期` : ''}
                 </div>
               ))}
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 2 }}>
@@ -374,15 +374,9 @@ export function TeleAgentCard(): React.JSX.Element {
                   {checkin?.claimed === true
                     ? (checkin.buttonText !== undefined && checkin.buttonText !== '' ? checkin.buttonText : '今日已领')
                     : checkin?.claimed === false
-                      ? `领取签到 ${checkin.dailyClaimablePoints !== undefined ? fmt(checkin.dailyClaimablePoints) : ''} 积分`
-                      : '查询签到'}
+                      ? '领取每日签到积分'
+                      : '查询签到状态'}
                 </button>
-                {checkin?.totalClaimDays !== undefined && (
-                  <span style={{ fontSize: 12, color: C.labelTertiary }}>
-                    已领 {fmt(checkin.totalClaimDays)} 天
-                    {checkin.totalClaimedPoints !== undefined ? ` / ${fmt(checkin.totalClaimedPoints)} 分` : ''}
-                  </span>
-                )}
               </div>
             </div>
           )}

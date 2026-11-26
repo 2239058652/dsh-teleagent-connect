@@ -44,15 +44,9 @@ interface StatusView {
   }[]
 }
 
-interface CreditBucket {
-  type: string
-  total: number
-  remaining: number
-}
-
 interface WalletView {
-  credits: CreditBucket[]
-  checkin?: { claimed?: boolean; dailyClaimablePoints?: number; buttonText?: string }
+  balance?: { balance?: number; plan?: string }
+  checkin?: { claimed?: boolean; buttonText?: string }
 }
 
 function humanLeft(ms: number): string {
@@ -135,12 +129,12 @@ export function TeleAgentComposerBadge({
       setStatus(value)
       setNow(Date.now())
       if (value.signedIn) {
-        const walletJson = await getJson<{ ok?: boolean; credits?: CreditBucket[]; checkin?: WalletView['checkin']; error?: string }>(
+        const walletJson = await getJson<{ ok?: boolean; balance?: WalletView['balance']; checkin?: WalletView['checkin']; error?: string }>(
           '/api/teleagent/wallet',
           signal,
         ).catch(() => undefined)
         if (abortedOf(signal)) return
-        setWallet(walletJson?.ok === true ? { credits: walletJson.credits ?? [], checkin: walletJson.checkin } : undefined)
+        setWallet(walletJson?.ok === true ? { balance: walletJson.balance, checkin: walletJson.checkin } : undefined)
       } else {
         setWallet(undefined)
       }
@@ -184,7 +178,7 @@ export function TeleAgentComposerBadge({
   const model = status?.models.find((item) => item.id === modelId)
   const signedIn = status?.signedIn === true
   const left = status?.expiresAt === undefined ? 0 : status.expiresAt - now
-  const totalRemaining = wallet?.credits.reduce((acc, b) => acc + b.remaining, 0) ?? undefined
+  const balance = wallet?.balance?.balance
 
   return (
     <div className={CSS.root} ref={root}>
@@ -247,10 +241,8 @@ export function TeleAgentComposerBadge({
                   <div className={CSS.row}>
                     <span className={CSS.rowLabel}>积分</span>
                     <span className={CSS.rowValue}>
-                      {totalRemaining === undefined ? '-' : fmt(totalRemaining)}
-                      {wallet?.checkin?.claimed === false
-                        ? ` · 今日可领 ${fmt(wallet.checkin.dailyClaimablePoints ?? 0)}`
-                        : ''}
+                      {balance === undefined ? '-' : fmt(balance)}
+                      {wallet?.checkin?.claimed === false ? ' · 签到可领' : ''}
                     </span>
                   </div>
 

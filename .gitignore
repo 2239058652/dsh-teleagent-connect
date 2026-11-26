@@ -3,6 +3,7 @@ node_modules/
 
 # 本地凭证 / 登录态（任何情况下都不进仓库）
 .teleagent-auth.json
+.teleagent-ids.json
 .teleagent-models.json
 .teleagent-models.json.*
 .env

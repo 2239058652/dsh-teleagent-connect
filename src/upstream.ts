@@ -3,15 +3,28 @@
  *
  * 这些端点**只带 X-Token，不签名**（实测 GET 请求连签名头都没有）。
  *
+ * ⚠ 端点形状全部为 2026-11-26 网页版实测（v3 改版后与
+ *   alvinhuang0509-design/dsh-connect-teleagent 文档里的 v2 形状不同）：
+ *
+ *   - 余额：`GET /user/portal/companyStore/userCenter`
+ *     `data.current_points_balance`（字符串「10521.11」）+ `plan_display_name`
+ *     + `activities[]`（name / remaining_activity_points / total_activity_points / expire_days）
+ *   - 签到状态：`GET /user/portal/companyStore/v3/checkDayTask`
+ *     `data.activity_data[]` 里 `action_type === "api"` 且 `jump_url` 含
+ *     `checkTask?type=daily_login` 的条目：`action_text`（「今日已领」）、
+ *     `action_status`（`completed` = 已领）
+ *   - 领取动作：`GET /user/portal/companyStore/checkTask?type=daily_login`
+ *     （是 **GET**；已领过返回 `{"code":200,"data":[]}`）
+ *
  * @module dsh-teleagent-connect/upstream
  */
 
 import {
   API_BASE,
   CHECK_TASK_PATH,
-  CREDITS_BALANCE_PATH,
   DAY_TASK_PATH,
   DAILY_LOGIN_TYPE,
+  USER_CENTER_PATH,
   USER_INFO_PATH,
 } from './constants.ts'
 import { buildBusinessHeaders } from './sign.ts'
@@ -60,25 +73,32 @@ export async function fetchUserInfo(
   }
 }
 
-/** 一个积分桶（`GET /credits/balance` 的行）。 */
-export interface CreditBucket {
-  type: string
-  total: number
-  remaining: number
+function toNumber(value: unknown): number | undefined {
+  const n = Number(value)
+  return Number.isFinite(n) ? n : undefined
+}
+
+/** 积分余额（`GET /user/portal/companyStore/userCenter`）。 */
+export interface Balance {
+  /** 当前可用积分（两位小数，由字符串转来） */
+  balance: number | undefined
+  /** 套餐名（「免费版」等） */
+  plan?: string
+  /** 活动积分桶（积分福利社等，带过期天数） */
+  activities: { name: string; remaining: number | undefined; total: number | undefined; expireDays: number | undefined }[]
 }
 
 /**
- * 积分余额（分桶：daily / bonus）。
- *
- * wire 形状：`{"data":[{"credit_type":"daily","total_credits":100,"remaining_credits":97},…]}`
+ * 读积分余额。注意：不存在 `/user/portal/credits/balance`（那是 MuseWork 的
+ * 形状，实测 404）—— 余额在 `userCenter` 的 `current_points_balance` 里。
  */
-export async function fetchCredits(
+export async function fetchBalance(
   credential: SignCredential,
   opts: { signal?: AbortSignal } = {},
-): Promise<CreditBucket[] | undefined> {
+): Promise<Balance | undefined> {
   let res: Response
   try {
-    res = await fetch(API_BASE + CREDITS_BALANCE_PATH, {
+    res = await fetch(API_BASE + USER_CENTER_PATH, {
       headers: buildBusinessHeaders(credential),
       signal: opts.signal ?? AbortSignal.timeout(15_000),
     })
@@ -86,42 +106,53 @@ export async function fetchCredits(
     return undefined
   }
   if (!res.ok) return undefined
-  let json: { data?: unknown }
+  let json: { data?: Record<string, unknown> }
   try {
     json = (await res.json()) as typeof json
   } catch {
     return undefined
   }
-  if (!Array.isArray(json.data)) return undefined
-  const buckets: CreditBucket[] = []
-  for (const row of json.data) {
-    const item = row as Record<string, unknown>
-    const type = typeof item.credit_type === 'string' ? item.credit_type : ''
-    const total = Number(item.total_credits)
-    const remaining = Number(item.remaining_credits)
-    if (type === '' || !Number.isFinite(total) || !Number.isFinite(remaining)) continue
-    buckets.push({ type, total, remaining })
+  const data = json.data
+  if (data === undefined || typeof data !== 'object') return undefined
+  const activities: Balance['activities'] = []
+  if (Array.isArray(data.activities)) {
+    for (const row of data.activities as Record<string, unknown>[]) {
+      if (typeof row.name !== 'string') continue
+      activities.push({
+        name: row.name,
+        remaining: toNumber(row.remaining_activity_points),
+        total: toNumber(row.total_activity_points),
+        expireDays: toNumber(row.expire_days),
+      })
+    }
   }
-  return buckets
+  return {
+    balance: toNumber(data.current_points_balance),
+    ...(typeof data.plan_display_name === 'string' && data.plan_display_name !== ''
+      ? { plan: data.plan_display_name }
+      : {}),
+    activities,
+  }
 }
 
 /** 签到面板状态（`GET /user/portal/companyStore/v3/checkDayTask`）。 */
 export interface CheckinStatus {
-  /** 今天是否已领 */
+  /** 今天是否已领（`action_status === "completed"`） */
   claimed?: boolean
-  /** 每日可领积分 */
-  dailyClaimablePoints?: number
-  /** 累计领取天数 */
-  totalClaimDays?: number
-  /** 累计已领积分 */
-  totalClaimedPoints?: number
-  /** 上游按钮文案（「今日已领」等） */
+  /** 上游按钮文案（「今日已领」/「领取」等） */
   buttonText?: string
 }
 
-function toNumber(value: unknown): number | undefined {
-  const n = Number(value)
-  return Number.isFinite(n) ? n : undefined
+/** 从 `activity_data[]` 里找每日签到条目（`action_type:"api"` + checkTask 的 jump_url）。 */
+function findSigninEntry(data: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
+  const list = data?.activity_data
+  if (!Array.isArray(list)) return undefined
+  return (list as Record<string, unknown>[]).find(
+    (item) =>
+      item.action_type === 'api' &&
+      typeof item.jump_url === 'string' &&
+      item.jump_url.includes('checkTask?type=daily_login'),
+  )
 }
 
 export async function fetchCheckinStatus(
@@ -144,17 +175,12 @@ export async function fetchCheckinStatus(
   } catch {
     return undefined
   }
-  const task = (json.data?.daily_task ?? {}) as Record<string, unknown>
+  const entry = findSigninEntry(json.data)
+  if (entry === undefined) return undefined
   const out: CheckinStatus = {}
-  const claimed = task.claimed_today
-  if (claimed === true || claimed === false || claimed === 1 || claimed === 0) out.claimed = Boolean(claimed)
-  const claimable = toNumber(task.daily_claimable_points)
-  if (claimable !== undefined) out.dailyClaimablePoints = claimable
-  const days = toNumber(task.total_claim_days)
-  if (days !== undefined) out.totalClaimDays = days
-  const claimedPoints = toNumber(task.total_claimed_points)
-  if (claimedPoints !== undefined) out.totalClaimedPoints = claimedPoints
-  if (typeof task.button_text === 'string' && task.button_text !== '') out.buttonText = task.button_text
+  if (entry.action_status === 'completed') out.claimed = true
+  else if (typeof entry.action_status === 'string') out.claimed = false
+  if (typeof entry.action_text === 'string' && entry.action_text !== '') out.buttonText = entry.action_text
   return out
 }
 
@@ -162,7 +188,8 @@ export async function fetchCheckinStatus(
  * 领取每日签到积分。
  *
  * ⚠ 上游这条是 **GET**（`GET checkTask?type=daily_login`），不是 POST。
- *   响应形状没有文档，领完后重查面板取权威的 `claimed_today` 状态。
+ *   已领过时返回 `{"code":200,"data":[]}`（也是 200，无法从状态码区分）——
+ *   所以领完后重查面板，以上游 `action_status` 为准。
  */
 export async function claimDailyCheckin(
   credential: SignCredential,

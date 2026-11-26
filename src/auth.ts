@@ -124,3 +124,39 @@ export class TeleAgentAuthStore {
 export function newDeviceId(): string {
   return randomUUID()
 }
+
+// ── device/install id 的独立持久化 ──────────────────────────────
+//
+// 这对 id 是客户端自造的随机 UUID，参与签名 m1 并出现在请求头里，服务端
+// 大概率拿它做设备关联。**退出登录不应该换它**（换了会提高风控命中率），
+// 所以单独落一个文件，与凭据的生命周期解耦：凭据 30 天一换，id 长期不变。
+
+/** 设备标识文件路径。 */
+export function teleagentIdsPath(): string {
+  return join(dshHome(), '.teleagent-ids.json')
+}
+
+export interface ClientIds {
+  device_id: string
+  install_id: string
+}
+
+/** 读持久化的设备标识；不存在/损坏返回 undefined。 */
+export async function loadClientIds(): Promise<ClientIds | undefined> {
+  try {
+    const raw = JSON.parse(await readFile(teleagentIdsPath(), 'utf8')) as ClientIds
+    if (typeof raw.device_id === 'string' && raw.device_id !== '' && typeof raw.install_id === 'string' && raw.install_id !== '') {
+      return raw
+    }
+  } catch {
+    /* 首次登录还没有这个文件 */
+  }
+  return undefined
+}
+
+/** 固化设备标识（登录验证通过后调用）。 */
+export async function saveClientIds(ids: ClientIds): Promise<void> {
+  await mkdir(dirname(teleagentIdsPath()), { recursive: true })
+  await writeFile(teleagentIdsPath(), JSON.stringify(ids, null, 2), { encoding: 'utf8', mode: 0o600 })
+  await chmod(teleagentIdsPath(), 0o600).catch(() => {})
+}

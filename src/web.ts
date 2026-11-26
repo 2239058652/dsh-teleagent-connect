@@ -4,9 +4,10 @@
  * 登录态只经由这些路由进出，且**永不回显完整 token** —— `GET /status` 只返回
  * 「登没登」和打码片段，避免页面脚本或日志把完整凭据带出去。
  *
- * 登录方式：粘贴 X-Token。Token 从哪拿：浏览器登录 agent.teleai.com.cn 后，
- * DevTools → Network → 任一 `/superCowork/sapi/` 请求 → 请求头 `X-Token`
- * （整条，含 `<tenant>:` 前缀）。约 30 天有效。
+ * 登录方式：粘贴 token。支持三种形态 —— 裸 X-Token、cookie 字符串、整条
+ * Copy as cURL（自动提取其中的 x-token）。Token 从哪拿：浏览器登录
+ * agent.teleai.com.cn 后，DevTools → Network → 任一 `/superCowork/sapi/` 请求
+ * 的请求头 `X-Token`（约 30 天有效）。
  *
  * @module dsh-teleagent-connect/web
  */
@@ -14,8 +15,8 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-host-webserver'
-import { tokenExpiresAtMs, type TeleAgentAuthStore, type TeleAgentCredential } from './auth.ts'
-import { fetchCheckinStatus, fetchCredits, fetchUserInfo, claimDailyCheckin } from './upstream.ts'
+import { tokenExpiresAtMs, loadClientIds, saveClientIds, type TeleAgentAuthStore, type TeleAgentCredential } from './auth.ts'
+import { fetchCheckinStatus, fetchBalance, fetchUserInfo, claimDailyCheckin } from './upstream.ts'
 import { allModels, modelView } from './catalog.ts'
 import { signingKeyOf } from './sign.ts'
 
@@ -67,6 +68,21 @@ function maskToken(token: string | undefined): string {
   return token.length <= 12 ? '…' : `${token.slice(0, 4)}…${token.slice(-4)}`
 }
 
+/**
+ * 从粘贴内容里提取 X-Token。支持三种形态（懒人友好，按宽松度递进）：
+ *
+ *   1. 裸 token（`Em9xR4:eyJ…` 两段点分 JWT）
+ *   2. cookie 字符串（`…; x-token=Em9xR4:eyJ…; …`）
+ *   3. 整条 cURL（`-b '…x-token=…'` 或 `-H 'x-token: …'`，甚至 `X-Token` 头）
+ *
+ * 统一用 JWT 形状的正则抓第一个 `租户:eyJ…` 结构，其余内容（引号、分号、
+ * 请求头名）全部忽略。抓不到返回 undefined。
+ */
+export function extractToken(pasted: string): string | undefined {
+  const match = /([A-Za-z0-9_-]{2,}:(eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+))/.exec(pasted)
+  return match?.[1]
+}
+
 export interface TeleAgentWebOptions {
   store: TeleAgentAuthStore
   /** 模型禁用清单读写（写进插件自己的文件） */
@@ -105,7 +121,7 @@ export function registerTeleAgentRoutes(ctx: Context, options: TeleAgentWebOptio
       },
     })
 
-    // 粘贴 X-Token 登录：先调 user_info 验证，再落盘
+    // 粘贴 token 登录：先调 user_info 验证，再落盘
     const disposeLogin = ctx.webServer.register({
       kind: 'exact',
       path: TELEAGENT_LOGIN_PATH,
@@ -120,9 +136,14 @@ export function registerTeleAgentRoutes(ctx: Context, options: TeleAgentWebOptio
           return
         }
         const body = parsed as { token?: string }
-        const token = String(body.token ?? '').trim()
+        // 支持三种粘贴形态：裸 token / cookie 字符串 / 整条 cURL（自动提取）
+        const token = extractToken(String(body.token ?? '').trim()) ?? ''
         if (token === '') {
-          sendJson(res, 400, { ok: false, error: '缺少 token：请把 X-Token 头的完整值粘贴进来（含 `<tenant>:` 前缀）。' })
+          sendJson(res, 400, {
+            ok: false,
+            error:
+              '没找到 token：可以粘贴 ① 裸 X-Token（Em9xR4:eyJ…）② cookie 字符串 ③ Network 里 Copy as cURL 的整条内容 —— 插件会自动提取 x-token。',
+          })
           return
         }
         // 形状预检：必须能取出 JWT 第 3 段，否则签名必败
@@ -131,26 +152,30 @@ export function registerTeleAgentRoutes(ctx: Context, options: TeleAgentWebOptio
         } catch {
           sendJson(res, 400, {
             ok: false,
-            error: 'token 形状不对：X-Token 应为 `<tenant>:<JWT>`（JWT 含 3 段）。请从 Network 面板复制请求头 X-Token 的完整值。',
+            error: 'token 形状不对：X-Token 应为 `<tenant>:<JWT>`（JWT 含 3 段）。',
           })
           return
         }
 
-        // device_id / install_id：已登录则沿用旧值（换设备身份会提高风控命中率）
+        // device_id / install_id：优先沿用 ids 文件，其次沿用旧登录态，都没有才新生成
+        // （换设备身份会提高风控命中率，退出登录也不应该换）
         const prev = await store.load()
+        const savedIds = await loadClientIds()
         const candidate: TeleAgentCredential = {
           token,
-          device_id: prev?.device_id ?? crypto.randomUUID(),
-          install_id: prev?.install_id ?? crypto.randomUUID(),
+          device_id: savedIds?.device_id ?? prev?.device_id ?? crypto.randomUUID(),
+          install_id: savedIds?.install_id ?? prev?.install_id ?? crypto.randomUUID(),
         }
         const info = await fetchUserInfo(candidate)
         if (info === undefined) {
           sendJson(res, 401, {
             ok: false,
-            error: 'token 无效或已过期（user_info 校验失败）。请重新从 Network 面板复制 X-Token。',
+            error: 'token 无效或已过期（user_info 校验失败）。请在网页版重新登录后复制新的 x-token。',
           })
           return
         }
+        // 验证通过后才固化 ids：之后的退出登录/重新登录都复用这一对
+        await saveClientIds({ device_id: candidate.device_id, install_id: candidate.install_id })
         const expiresAt = tokenExpiresAtMs(token)
         await store.save({
           ...candidate,
@@ -188,12 +213,12 @@ export function registerTeleAgentRoutes(ctx: Context, options: TeleAgentWebOptio
           return
         }
         try {
-          const [credits, checkin] = await Promise.all([
-            fetchCredits(credential),
+          const [balance, checkin] = await Promise.all([
+            fetchBalance(credential),
             fetchCheckinStatus(credential).catch(() => undefined),
           ])
-          if (credits === undefined) throw new Error('积分余额读取失败')
-          sendJson(res, 200, { ok: true, credits, ...(checkin === undefined ? {} : { checkin }) })
+          if (balance === undefined) throw new Error('积分余额读取失败')
+          sendJson(res, 200, { ok: true, balance, ...(checkin === undefined ? {} : { checkin }) })
         } catch (err) {
           sendJson(res, 502, { ok: false, error: String((err as Error)?.message ?? err) })
         }
