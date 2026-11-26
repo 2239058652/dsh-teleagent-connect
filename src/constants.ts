@@ -33,6 +33,7 @@ export const SIGN_PATH = '/superCowork/sapi' + INFER_PATH
 /** 业务端点（只带 X-Token，不签名）。 */
 export const USER_INFO_PATH = '/cowork/user_info'
 export const USER_CENTER_PATH = '/user/portal/companyStore/userCenter'
+export const USAGE_OVERVIEW_PATH = '/user/portal/usage/stats/overview'
 export const DAY_TASK_PATH = '/user/portal/companyStore/v3/checkDayTask'
 export const CHECK_TASK_PATH = '/user/portal/companyStore/checkTask'
 export const DAILY_LOGIN_TYPE = 'daily_login'

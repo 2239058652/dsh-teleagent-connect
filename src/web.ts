@@ -16,9 +16,9 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import { tokenExpiresAtMs, loadClientIds, saveClientIds, type TeleAgentAuthStore, type TeleAgentCredential } from './auth.ts'
-import { fetchCheckinStatus, fetchBalance, fetchUserInfo, claimDailyCheckin } from './upstream.ts'
+import { fetchCheckinStatus, fetchBalance, fetchTodayUsage, fetchUserInfo, claimDailyCheckin, type Balance, type TodayUsage } from './upstream.ts'
 import { allModels, modelView } from './catalog.ts'
-import { signingKeyOf } from './sign.ts'
+import { signingKeyOf, type SignCredential } from './sign.ts'
 
 export const TELEAGENT_STATUS_PATH = '/api/teleagent/status'
 export const TELEAGENT_LOGIN_PATH = '/api/teleagent/login'
@@ -127,9 +127,27 @@ export function registerTeleAgentRoutes(ctx: Context, options: TeleAgentWebOptio
     })
 
   ctx.effect(() => {
+    // 余额 + 今日用量的短缓存：hub 总览会轮询 /status，不加缓存的话每次轮询
+    // 都要打两次上游（userCenter + stats/overview）。60s 内直接复用，
+    // 失败结果也缓存同样时长，避免上游抖动时被轮询放大。
+    let walletCache: { at: number; balance?: Balance; usage?: TodayUsage } | undefined
+    const WALLET_TTL_MS = 60_000
+    const refreshWalletCache = async (credential: SignCredential): Promise<void> => {
+      const [balance, usage] = await Promise.all([
+        fetchBalance(credential).catch(() => undefined),
+        fetchTodayUsage(credential).catch(() => undefined),
+      ])
+      walletCache = { at: Date.now(), ...(balance === undefined ? {} : { balance }), ...(usage === undefined ? {} : { usage }) }
+    }
+
     const disposeStatus = register(TELEAGENT_STATUS_PATH, 'GET', async (_req, res) => {
       const credential = await store.load()
       const blocked = settings.blockedIds()
+      // 未登录不取余额；已登录且缓存过期才打上游
+      if (credential !== undefined && (walletCache === undefined || Date.now() - walletCache.at > WALLET_TTL_MS)) {
+        await refreshWalletCache(credential).catch(() => {})
+      }
+      const cached = credential === undefined ? undefined : walletCache
       sendJson(res, 200, {
         signedIn: credential !== undefined,
         ...(credential === undefined
@@ -142,6 +160,8 @@ export function registerTeleAgentRoutes(ctx: Context, options: TeleAgentWebOptio
               deviceId: maskToken(credential.device_id),
               installId: maskToken(credential.install_id),
               expiresAt: credential.expiresAt,
+              ...(cached?.balance === undefined ? {} : { balance: cached.balance }),
+              ...(cached?.usage === undefined ? {} : { usage: cached.usage }),
             }),
         models: allModels().map((model) => modelView(model, blocked.includes(model.id))),
       })

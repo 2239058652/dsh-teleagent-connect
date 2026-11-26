@@ -24,6 +24,7 @@ import {
   CHECK_TASK_PATH,
   DAY_TASK_PATH,
   DAILY_LOGIN_TYPE,
+  USAGE_OVERVIEW_PATH,
   USER_CENTER_PATH,
   USER_INFO_PATH,
 } from './constants.ts'
@@ -204,4 +205,54 @@ export async function claimDailyCheckin(
   }
   const status = await fetchCheckinStatus(credential)
   return { claimed: status?.claimed === true, ...(status === undefined ? {} : { status }) }
+}
+
+/** 今日用量（`GET /user/portal/usage/stats/overview?startDate=&endDate=`）。 */
+export interface TodayUsage {
+  /** 今日调用次数 */
+  callCount: number | undefined
+  /** 今日消耗积分 */
+  pointsUsed: number | undefined
+  /** 今日任务数 */
+  taskCount?: number | undefined
+}
+
+/** 今天在 Asia/Shanghai 时区的日期（上游统计按北京时间分日）。 */
+function todayCn(): string {
+  return new Intl.DateTimeFormat('sv-SE', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date())
+}
+
+export async function fetchTodayUsage(
+  credential: SignCredential,
+  opts: { signal?: AbortSignal } = {},
+): Promise<TodayUsage | undefined> {
+  const day = todayCn()
+  let res: Response
+  try {
+    res = await fetch(`${API_BASE}${USAGE_OVERVIEW_PATH}?startDate=${day}&endDate=${day}`, {
+      headers: buildBusinessHeaders(credential),
+      signal: opts.signal ?? AbortSignal.timeout(15_000),
+    })
+  } catch {
+    return undefined
+  }
+  if (!res.ok) return undefined
+  let json: { data?: Record<string, unknown> }
+  try {
+    json = (await res.json()) as typeof json
+  } catch {
+    return undefined
+  }
+  const data = json.data
+  if (data === undefined || typeof data !== 'object') return undefined
+  return {
+    callCount: toNumber(data.callCount),
+    pointsUsed: toNumber(data.pointsUsed),
+    ...(toNumber(data.taskCount) === undefined ? {} : { taskCount: toNumber(data.taskCount) }),
+  }
 }
