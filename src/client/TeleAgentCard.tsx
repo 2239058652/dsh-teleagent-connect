@@ -529,6 +529,7 @@ export function TeleAgentCard(): React.JSX.Element {
         </div>
         <div style={{ fontSize: 11, color: C.labelTertiary, marginTop: 6 }}>
           取消勾选即从模型选择器移除；上下文为输入+输出总量（官方 API 不公布，1M 来自云电脑设置页）；
+          三个模型都可发图 —— 网关只允许极速收图，智能/旗舰的图片由极速代读后以文字描述转交（同一张图只识别一次）；
           积分按 tokens × 倍率计费，每天记得领签到积分。
         </div>
       </div>

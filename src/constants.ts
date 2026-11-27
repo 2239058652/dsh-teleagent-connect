@@ -51,6 +51,22 @@ export const DAILY_LOGIN_TYPE = 'daily_login'
 export const ROUTE_TARGET = 'ops-gateway'
 export const USER_AGENT = 'super-agent/1.0'
 
+/**
+ * 视觉桥模型。
+ *
+ * 网关只允许 chat-flash 收图片内容块（2026-11-27 实测：chat-pro 随机路由到
+ * 纯文本后端 400 1210、或收图但模型自述看不见；flagship 直接 1210）。
+ * shim 把非 flash 模型的带图请求先交给 flash 产出文字描述再转发——这个常量
+ * 就是「代读图片」的档位，桥本身永远不再套娃。
+ */
+export const VISION_BRIDGE_MODEL = 'chat-flash'
+
+/** 视觉桥的看图提示词：要求逐字转写，下游模型只能靠这段文字「看」图。 */
+export const VISION_BRIDGE_PROMPT =
+  '请客观、详尽地描述这张图片，供无法看图的模型使用：' +
+  '逐字转写所有可见文字与数字；说明图表/界面/文档的结构、颜色与布局；' +
+  '如有代码或表格，完整转写。不要评价，不要省略。'
+
 /** 一个可选模型。 */
 export interface TeleAgentModel {
   /** 上游接受的模型 id（请求体里的 `model`） */
@@ -82,12 +98,13 @@ export interface TeleAgentModel {
  * ⚠ `model` 字段直接用官方 id；实测 3 个 id 全部可用（每个都发过真实请求）。
  */
 export const MODELS: readonly TeleAgentModel[] = [
-  // ⚠ chat-pro 官方宣传支持图片，但 2026-11-27 实测（3 连发）：1 次收图后模型
-  //   自述「无法看到这张图片」，2 次 400 1210「content.type 取值范围 ['text']」
-  //   —— 智能路由把带图请求随机丢给纯文本后端。声明 false 让 DSH 拦在入口，
-  //   避免历史带图的会话中途爆 400。真视觉只有 chat-flash（64×64 红图实测答对）。
-  { id: 'chat-pro', name: '智能 · x0.6', contextWindow: 1_000_000, maxTokens: 65_536, supportsImages: false, creditsRate: 0.6 },
-  { id: 'chat-flagship', name: '旗舰 · x1.0', contextWindow: 1_000_000, maxTokens: 65_536, supportsImages: false, creditsRate: 1.0 },
+  // ⚠ 图片声明 2026-11-27 起为「视觉桥」语义：网关只允许 chat-flash 收图
+  //   （实测 chat-pro 1 次收图但模型看不见 + 2 次 400 1210）。shim 对非 flash
+  //   模型的带图请求自动做 flash 看图 → 文字描述替换（见 shim.ts bridgeVision），
+  //   所以三个在售档位都可以声明 supportsImages: true，DSH 放行附图，
+  //   实际视觉质量以描述转述为准。
+  { id: 'chat-pro', name: '智能 · x0.6', contextWindow: 1_000_000, maxTokens: 65_536, supportsImages: true, creditsRate: 0.6 },
+  { id: 'chat-flagship', name: '旗舰 · x1.0', contextWindow: 1_000_000, maxTokens: 65_536, supportsImages: true, creditsRate: 1.0 },
   { id: 'chat-flash', name: '极速 · x0.2', contextWindow: 1_000_000, maxTokens: 65_536, supportsImages: true, creditsRate: 0.2 },
   // —— 隐藏档位（不在官方选择器，API 实测仍可用；随下线风险自负）——
   // { id: 'chat-lite', name: '轻量 · x0.5', contextWindow: 262_144, maxTokens: 65_536, supportsImages: false, creditsRate: 0.5 },

@@ -3,18 +3,24 @@
  *
  * TeleAgent 的推理端点**本身就是标准 OpenAI 协议**（SSE / `tool_calls` /
  * `usage` / `reasoning_content` 全部一致，2026-11-26 实测 prompt_tokens=39、
- * 无服务端提示词注入），所以这里**不做任何请求体归一化、不做 SSE 转换**。
- * shim 只做三件事：
+ * 无服务端提示词注入），所以这里**不做 SSE 转换**。shim 做四件事：
  *
  *   1. 校验 pi-ai 带来的共享密钥（loopback 上防别的进程乱用）；
- *   2. 对请求体**原字节**算 v1 签名，组装 `X-*` 头（见 sign.ts）；
- *   3. 把上游 Response 原样交回去 —— 绝不读成功响应的流。
+ *   2. **视觉桥**：网关只允许 chat-flash 收图片内容块（其他档位 400 1210
+ *      「content.type 取值范围 ['text']」，chat-pro 还会随机路由到纯文本
+ *      后端）。带图请求先由 chat-flash 看图产出文字描述，再把 `image_url`
+ *      内容块原位替换成描述文本，发给原模型 —— 上游看到的永远是纯文本
+ *      （见 `bridgeVision`）；
+ *   3. 对（可能被桥改写过的）请求体**原字节**算 v1 签名，组装 `X-*` 头
+ *      （见 sign.ts）；
+ *   4. 把上游 Response 原样交回去 —— 绝不读成功响应的流。
  *
  * ```
  * dsh / pi-ai (openai-completions)
  *    │  Authorization: Bearer <本进程随机密钥>
  *    ▼
  * shim (127.0.0.1:随机端口)
+ *    │  带图？→ 先调 chat-flash 转文字描述（按图片哈希缓存）
  *    │  X-Token + X-Superagent-Signature（每次现签）+ 渠道 apiKey …
  *    ▼
  * https://agent.teleai.com.cn/superCowork/sapi/api/v1/chat/completions
@@ -24,9 +30,10 @@
  */
 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
-import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { once } from 'node:events'
 import { buildInferHeaders, INFER_URL, type SignCredential } from './sign.ts'
+import { VISION_BRIDGE_MODEL, VISION_BRIDGE_PROMPT } from './constants.ts'
 
 export interface ShimLogger {
   info(...args: unknown[]): void
@@ -117,6 +124,133 @@ export function createTeleAgentShim(options: ShimOptions): TeleAgentShim {
     })
   })
 
+// ────────────────────────── 视觉桥 ──────────────────────────
+
+/**
+ * 同一张图在会话历史里会随每次请求重放——不缓存的话每轮都要重付一次
+ * 极速调用 + 2~5 秒延迟。按 data URL 的 sha256 做键，LRU 上限 100 张
+ * （内存缓存，重启后首次重付；描述不落盘——那是用户对话内容）。
+ */
+const visionCache = new Map<string, string>()
+const VISION_CACHE_MAX = 100
+
+/** 从 SSE 响应里拼出完整回答（flash 看图调用是一次性消耗，读完即弃）。 */
+async function consumeSSEText(res: Response): Promise<string> {
+  const text = await res.text().catch(() => '')
+  let out = ''
+  for (const line of text.split('\n')) {
+    const trimmed = line.trim()
+    if (!trimmed.startsWith('data:')) continue
+    const payload = trimmed.slice(5).trim()
+    if (payload === '' || payload === '[DONE]') continue
+    try {
+      const delta = (JSON.parse(payload) as { choices?: { delta?: { content?: unknown } }[] }).choices?.[0]?.delta
+      if (typeof delta?.content === 'string') out += delta.content
+    } catch {
+      /* 跳过坏帧 */
+    }
+  }
+  return out
+}
+
+/**
+ * 让 chat-flash 看一张图并返回文字描述；失败返回 undefined（调用方注入占位文本）。
+ *
+ * ⚠ 描述调用本身也是一次带签名的上游推理（flash 档计费）。缓存命中时零成本。
+ */
+async function describeImage(
+  dataUrl: string,
+  credential: SignCredential,
+  signal: AbortSignal,
+  logger?: ShimLogger,
+): Promise<string | undefined> {
+  const key = createHash('sha256').update(dataUrl).digest('hex')
+  const cached = visionCache.get(key)
+  if (cached !== undefined) return cached
+
+  const body = JSON.stringify({
+    model: VISION_BRIDGE_MODEL,
+    messages: [{
+      role: 'user',
+      content: [
+        { type: 'text', text: VISION_BRIDGE_PROMPT },
+        { type: 'image_url', image_url: { url: dataUrl } },
+      ],
+    }],
+    stream: true,
+  })
+  try {
+    const res = await fetch(INFER_URL, {
+      method: 'POST',
+      headers: buildInferHeaders({ credential, body }),
+      body,
+      signal,
+    })
+    if (!res.ok) {
+      logger?.warn(`dsh-teleagent-connect: 视觉桥看图失败（HTTP ${res.status}）`)
+      return undefined
+    }
+    const description = (await consumeSSEText(res)).trim()
+    if (description === '') {
+      logger?.warn('dsh-teleagent-connect: 视觉桥看图返回空描述')
+      return undefined
+    }
+    // LRU：先删再放，让 Map 的插入序充当访问序
+    visionCache.delete(key)
+    visionCache.set(key, description)
+    if (visionCache.size > VISION_CACHE_MAX) {
+      const oldest = visionCache.keys().next().value
+      if (oldest !== undefined) visionCache.delete(oldest)
+    }
+    return description
+  } catch (err) {
+    logger?.warn('dsh-teleagent-connect: 视觉桥看图异常', err)
+    return undefined
+  }
+}
+
+/**
+ * 视觉桥入口：把请求体里所有图片内容块替换成文字描述。
+ *
+ * 只对**非桥模型**生效（flash 本身 passthrough，防止自我套娃）；解析失败或
+ * 没有图片时原样返回（保持「不必要不重写」）。单图描述失败时注入占位文本
+ * —— 会话继续，而不是 400 炸掉。
+ */
+async function bridgeVision(
+  raw: string,
+  credential: SignCredential,
+  signal: AbortSignal,
+  logger?: ShimLogger,
+): Promise<string> {
+  let json: { model?: unknown; messages?: unknown }
+  try {
+    json = JSON.parse(raw) as typeof json
+  } catch {
+    return raw
+  }
+  if (json.model === VISION_BRIDGE_MODEL || !Array.isArray(json.messages)) return raw
+
+  let replaced = 0
+  for (const message of json.messages as { content?: unknown }[]) {
+    if (!Array.isArray(message.content)) continue
+    for (let i = 0; i < message.content.length; i++) {
+      const part = message.content[i] as { type?: unknown; image_url?: { url?: unknown } }
+      if (part?.type !== 'image_url' || typeof part.image_url?.url !== 'string' || part.image_url.url === '') continue
+      const description = await describeImage(part.image_url.url, credential, signal, logger)
+      message.content[i] = {
+        type: 'text',
+        text: description === undefined
+          ? '[用户发送了一张图片，但图片识别本次失败。请告诉用户：图片识别服务暂时不可用，可重试或切换到极速(chat-flash)模型。]'
+          : `[用户发送了一张图片。图片内容描述：\n${description}\n]`,
+      }
+      replaced += 1
+    }
+  }
+  if (replaced === 0) return raw
+  logger?.info(`dsh-teleagent-connect: 视觉桥已转述 ${replaced} 张图片（经 ${VISION_BRIDGE_MODEL}）`)
+  return JSON.stringify(json)
+}
+
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     // 鉴权：pi-ai 会带 Authorization: Bearer <token>
     const auth = String(req.headers.authorization ?? '')
@@ -145,13 +279,15 @@ export function createTeleAgentShim(options: ShimOptions): TeleAgentShim {
     }
 
     // ⚠ 签名覆盖请求体原字节：先读全量 body，再签同一个字符串。
-    const body = (await readBody(req)).toString('utf8')
-    const headers = buildInferHeaders({ credential, body })
-
+    // 带图请求先过视觉桥（flash 看图 → 文字描述替换），签名签的是桥改写后的字节。
     if (res.destroyed) return
     const abort = new AbortController()
     const onClose = (): void => abort.abort()
     res.once('close', onClose)
+    const rawBody = (await readBody(req)).toString('utf8')
+    const body = await bridgeVision(rawBody, credential, abort.signal, logger)
+    const headers = buildInferHeaders({ credential, body })
+
     let timer: ReturnType<typeof setTimeout> | undefined
     const clearIdle = (): void => clearTimeout(timer)
     const waitFor = async <T>(pending: Promise<T>): Promise<T> => {
