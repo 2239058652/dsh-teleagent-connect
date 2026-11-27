@@ -232,7 +232,9 @@ export function registerTeleAgentRoutes(ctx: Context, options: TeleAgentWebOptio
       sendJson(res, 200, { ok: true })
     })
 
-    // 积分余额 + 签到状态（一次拉齐，卡片/徽标共用）
+    // 积分余额 + 签到状态 + 今日用量（一次拉齐，卡片/徽标共用）。
+    // 复用 /status 的 60s 缓存：卡片 mount 时先打 /status 再打 /wallet，
+    // 不复用的话同一秒内会把 userCenter/stats 打两遍。
     const disposeWallet = register(TELEAGENT_WALLET_PATH, 'GET', async (_req, res) => {
       const credential = await store.load()
       if (credential === undefined) {
@@ -240,12 +242,18 @@ export function registerTeleAgentRoutes(ctx: Context, options: TeleAgentWebOptio
         return
       }
       try {
-        const [balance, checkin] = await Promise.all([
-          fetchBalance(credential),
-          fetchCheckinStatus(credential).catch(() => undefined),
-        ])
+        if (walletCache === undefined || Date.now() - walletCache.at > WALLET_TTL_MS) {
+          await refreshWalletCache(credential).catch(() => {})
+        }
+        const balance = walletCache?.balance
         if (balance === undefined) throw new Error('积分余额读取失败')
-        sendJson(res, 200, { ok: true, balance, ...(checkin === undefined ? {} : { checkin }) })
+        const checkin = await fetchCheckinStatus(credential).catch(() => undefined)
+        sendJson(res, 200, {
+          ok: true,
+          balance,
+          ...(walletCache?.usage === undefined ? {} : { usage: walletCache.usage }),
+          ...(checkin === undefined ? {} : { checkin }),
+        })
       } catch (err) {
         sendJson(res, 502, { ok: false, error: String((err as Error)?.message ?? err) })
       }
