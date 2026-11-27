@@ -132,6 +132,40 @@ function fmt(n: number): string {
   return `${n < 0 ? '-' : ''}${whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',')}`
 }
 
+/** token 数的紧凑显示：1M / 256K / 65,536（整数千保留完整数字，避免 66K 这种误读）。 */
+function formatWindow(tokens: number): string {
+  if (!Number.isFinite(tokens) || tokens <= 0) return '-'
+  if (tokens >= 1_000_000) {
+    const millions = tokens / 1_000_000
+    return `${millions >= 10 ? Math.round(millions) : Number(millions.toFixed(1))}M`
+  }
+  if (tokens % 1000 === 0 && tokens < 100_000) return `${tokens / 1000}K`
+  return fmt(tokens)
+}
+
+/**
+ * 模型的中文显示名。
+ *
+ * 目录里的 name 现在带着倍率后缀（「智能 · x0.6」，给选择器用）；表格里
+ * 倍率单独一列，这里把后缀剥掉，否则一列里出现两次倍率。
+ */
+function displayNameOf(m: { id: string; name?: string }): string {
+  const raw = m.name ?? ''
+  const idx = raw.lastIndexOf(' · x')
+  return idx > 0 ? raw.slice(0, idx) : raw === '' ? m.id : raw
+}
+
+/** 表格表头 / 数值单元格的共用样式。 */
+const TABLE_HEAD: React.CSSProperties = {
+  fontSize: 11,
+  color: C.labelTertiary,
+  fontWeight: 500,
+  paddingBottom: 4,
+  borderBottom: `1px solid ${C.borderL2}`,
+}
+const TABLE_HEAD_RIGHT: React.CSSProperties = { ...TABLE_HEAD, textAlign: 'right' }
+const CELL_NUM: React.CSSProperties = { textAlign: 'right', fontSize: 11 }
+
 async function requireOk(res: Response, fallback: string): Promise<void> {
   const body = await res.json().catch(() => undefined) as { ok?: boolean; error?: string } | undefined
   if (!res.ok || body?.ok !== true) throw new Error(body?.error ?? `${fallback}（HTTP ${res.status}）`)
@@ -412,52 +446,90 @@ export function TeleAgentCard(): React.JSX.Element {
         </div>
       )}
 
-      {/* ── 模型清单 ── */}
+      {/* ── 模型清单（分列表格）── */}
       <div>
         <div style={LABEL}>
           模型（可用 {models.filter((m) => !m.disabled).length} / {models.length}）
         </div>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+        {/*
+          列宽用 fr 而不是固定 px：卡片可能出现在窄侧栏里，固定宽度会横向溢出。
+          数值列右对齐，图片/积分列用等宽字体防止小数点抖动。
+        */}
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'minmax(0, 1.5fr) minmax(0, 0.8fr) 0.9fr 0.9fr 0.6fr 0.7fr',
+            columnGap: 8,
+            alignItems: 'center',
+            fontSize: 12,
+          }}
+        >
+          {/* 表头 */}
+          <div style={{ ...TABLE_HEAD }}>模型</div>
+          <div style={{ ...TABLE_HEAD }}>名称</div>
+          <div style={{ ...TABLE_HEAD_RIGHT }}>上下文</div>
+          <div style={{ ...TABLE_HEAD_RIGHT }}>输出</div>
+          <div style={{ ...TABLE_HEAD, textAlign: 'center' }}>图片</div>
+          <div style={{ ...TABLE_HEAD_RIGHT }}>积分</div>
           {models.map((m) => (
             <label
               key={m.id}
               style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 8,
-                fontSize: 12,
-                padding: '4px 0',
-                color: m.disabled ? C.labelTertiary : C.labelPrimary,
+                display: 'contents',
                 cursor: busy ? 'default' : 'pointer',
               }}
             >
-              <input
-                type="checkbox"
-                checked={!m.disabled}
-                disabled={busy}
-                onChange={(e) => void toggleModel(m.id, !e.target.checked)}
-              />
+              {/* checkbox 与模型 id 同占「模型」列：display:contents 下每个子元素
+                  才是一个格子，7 个直接子元素会相对 6 列表头错位一列 */}
               <span
                 style={{
-                  ...MONO,
-                  flex: 1,
-                  textDecoration: m.disabled ? 'line-through' : 'none',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  minWidth: 0,
                 }}
               >
-                {m.id}
-                {m.name !== undefined && m.name !== '' && m.name !== m.id && (
-                  <span style={{ color: C.labelSecondary, marginLeft: 6 }}>({m.name})</span>
-                )}
+                <input
+                  type="checkbox"
+                  checked={!m.disabled}
+                  disabled={busy}
+                  onChange={(e) => void toggleModel(m.id, !e.target.checked)}
+                />
+                <span
+                  style={{
+                    ...MONO,
+                    color: m.disabled ? C.labelTertiary : C.labelPrimary,
+                    textDecoration: m.disabled ? 'line-through' : 'none',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}
+                  title={m.id}
+                >
+                  {m.id}
+                </span>
               </span>
-              <span style={{ color: C.labelTertiary, fontSize: 11 }}>
-                {m.supportsImages ? '图片 ' : ''}
-                {m.creditsRate > 0 ? `积分 x${m.creditsRate}` : ''}
+              <span style={{ color: m.disabled ? C.labelTertiary : C.labelPrimary, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {displayNameOf(m)}
+              </span>
+              <span style={{ ...CELL_NUM, color: m.disabled ? C.labelTertiary : C.labelPrimary }}>
+                {formatWindow(m.contextWindow)}
+              </span>
+              <span style={{ ...CELL_NUM, color: C.labelSecondary }}>
+                {formatWindow(m.maxTokens)}
+              </span>
+              <span style={{ textAlign: 'center', color: m.supportsImages ? C.labelPrimary : C.labelTertiary, fontSize: 11 }}>
+                {m.supportsImages ? '✓' : '—'}
+              </span>
+              <span style={{ ...CELL_NUM, ...MONO, color: C.labelSecondary }}>
+                x{m.creditsRate}
               </span>
             </label>
           ))}
         </div>
         <div style={{ fontSize: 11, color: C.labelTertiary, marginTop: 6 }}>
-          取消勾选即从模型选择器移除；积分按 tokens × 倍率计费，每天记得领签到积分。
+          取消勾选即从模型选择器移除；上下文为输入+输出总量（官方 API 不公布，1M 来自云电脑设置页）；
+          积分按 tokens × 倍率计费，每天记得领签到积分。
         </div>
       </div>
     </div>
