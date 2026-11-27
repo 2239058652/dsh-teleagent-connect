@@ -82,12 +82,16 @@ export interface TeleAgentModel {
  * ⚠ `model` 字段直接用官方 id；实测 3 个 id 全部可用（每个都发过真实请求）。
  */
 export const MODELS: readonly TeleAgentModel[] = [
-  { id: 'chat-pro', name: '智能 · x0.6', contextWindow: 1_000_000, maxTokens: 65_536, supportsImages: true, creditsRate: 0.6 },
+  // ⚠ chat-pro 官方宣传支持图片，但 2026-11-27 实测（3 连发）：1 次收图后模型
+  //   自述「无法看到这张图片」，2 次 400 1210「content.type 取值范围 ['text']」
+  //   —— 智能路由把带图请求随机丢给纯文本后端。声明 false 让 DSH 拦在入口，
+  //   避免历史带图的会话中途爆 400。真视觉只有 chat-flash（64×64 红图实测答对）。
+  { id: 'chat-pro', name: '智能 · x0.6', contextWindow: 1_000_000, maxTokens: 65_536, supportsImages: false, creditsRate: 0.6 },
   { id: 'chat-flagship', name: '旗舰 · x1.0', contextWindow: 1_000_000, maxTokens: 65_536, supportsImages: false, creditsRate: 1.0 },
   { id: 'chat-flash', name: '极速 · x0.2', contextWindow: 1_000_000, maxTokens: 65_536, supportsImages: true, creditsRate: 0.2 },
   // —— 隐藏档位（不在官方选择器，API 实测仍可用；随下线风险自负）——
   // { id: 'chat-lite', name: '轻量 · x0.5', contextWindow: 262_144, maxTokens: 65_536, supportsImages: false, creditsRate: 0.5 },
-  // { id: 'chat-nano', name: '轻速 · x0.1', contextWindow: 262_144, maxTokens: 65_536, supportsImages: false, creditsRate: 0.1 },
+  // { id: 'chat-nano', name: '轻速', contextWindow: 262_144, maxTokens: 65_536, supportsImages: false, creditsRate: 0.1 },
 ]
 
 /** 全部模型（展示顺序即此顺序）。 */
