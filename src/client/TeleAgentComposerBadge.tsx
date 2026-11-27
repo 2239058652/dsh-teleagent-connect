@@ -71,9 +71,9 @@ function formatWindow(tokens: number): string {
     const millions = tokens / 1_000_000
     return `${millions >= 10 ? Math.round(millions) : Number(millions.toFixed(1))}M`
   }
-  // 65,536 这类精确上限不四舍五入成 66K——直接给完整数字，避免误读
-  if (tokens % 1000 === 0) return `${tokens / 1000}K`
-  return tokens >= 1000 ? `${(tokens / 1000).toFixed(1)}K` : String(tokens)
+  // 与卡片保持一致：整千且 <100K 缩写为 K，其余精确显示（65,536 不是 65.5K）
+  if (tokens % 1000 === 0 && tokens < 100_000) return `${tokens / 1000}K`
+  return tokens >= 1000 ? fmt(tokens) : String(tokens)
 }
 
 async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
