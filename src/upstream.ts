@@ -24,7 +24,7 @@ import {
   CHECK_TASK_PATH,
   DAY_TASK_PATH,
   DAILY_LOGIN_TYPE,
-  USAGE_OVERVIEW_PATH,
+  USAGE_SUMMARY_BASE,
   USER_CENTER_PATH,
   USER_INFO_PATH,
 } from './constants.ts'
@@ -207,14 +207,16 @@ export async function claimDailyCheckin(
   return { claimed: status?.claimed === true, ...(status === undefined ? {} : { status }) }
 }
 
-/** 今日用量（`GET /user/portal/usage/stats/overview?startDate=&endDate=`）。 */
+/** 今日用量（新版 meter 网关 `usage/summary`，官方「用量统计」页的数据源）。 */
 export interface TodayUsage {
-  /** 今日调用次数 */
+  /** 今日任务数 */
+  taskCount: number | undefined
+  /** 今日对话数 */
   callCount: number | undefined
   /** 今日消耗积分 */
   pointsUsed: number | undefined
-  /** 今日任务数 */
-  taskCount?: number | undefined
+  /** 今日新增积分（签到/赠送） */
+  pointsAdded: number | undefined
 }
 
 /** 今天在 Asia/Shanghai 时区的日期（上游统计按北京时间分日）。 */
@@ -234,7 +236,7 @@ export async function fetchTodayUsage(
   const day = todayCn()
   let res: Response
   try {
-    res = await fetch(`${API_BASE}${USAGE_OVERVIEW_PATH}?startDate=${day}&endDate=${day}`, {
+    res = await fetch(`${USAGE_SUMMARY_BASE}?startDate=${day}&endDate=${day}`, {
       headers: buildBusinessHeaders(credential),
       signal: opts.signal ?? AbortSignal.timeout(15_000),
     })
@@ -251,8 +253,9 @@ export async function fetchTodayUsage(
   const data = json.data
   if (data === undefined || typeof data !== 'object') return undefined
   return {
-    callCount: toNumber(data.callCount),
-    pointsUsed: toNumber(data.pointsUsed),
-    ...(toNumber(data.taskCount) === undefined ? {} : { taskCount: toNumber(data.taskCount) }),
+    taskCount: toNumber(data.todayTaskCount),
+    callCount: toNumber(data.todayCallCount),
+    pointsUsed: toNumber(data.todayPointsUsed),
+    pointsAdded: toNumber(data.todayPointsAdded),
   }
 }

@@ -46,6 +46,7 @@ interface StatusView {
 
 interface WalletView {
   balance?: { balance?: number; plan?: string }
+  usage?: { taskCount?: number; callCount?: number; pointsUsed?: number; pointsAdded?: number }
   checkin?: { claimed?: boolean; buttonText?: string }
 }
 
@@ -130,12 +131,12 @@ export function TeleAgentComposerBadge({
       setStatus(value)
       setNow(Date.now())
       if (value.signedIn) {
-        const walletJson = await getJson<{ ok?: boolean; balance?: WalletView['balance']; checkin?: WalletView['checkin']; error?: string }>(
+        const walletJson = await getJson<{ ok?: boolean; balance?: WalletView['balance']; usage?: WalletView['usage']; checkin?: WalletView['checkin']; error?: string }>(
           '/api/teleagent/wallet',
           signal,
         ).catch(() => undefined)
         if (abortedOf(signal)) return
-        setWallet(walletJson?.ok === true ? { balance: walletJson.balance, checkin: walletJson.checkin } : undefined)
+        setWallet(walletJson?.ok === true ? { balance: walletJson.balance, usage: walletJson.usage, checkin: walletJson.checkin } : undefined)
       } else {
         setWallet(undefined)
       }
@@ -246,6 +247,21 @@ export function TeleAgentComposerBadge({
                       {wallet?.checkin?.claimed === false ? ' · 签到可领' : ''}
                     </span>
                   </div>
+
+                  {wallet?.usage?.pointsUsed !== undefined
+                    ? (
+                      <div className={CSS.row}>
+                        <span className={CSS.rowLabel}>今日消耗</span>
+                        <span className={CSS.rowValue}>
+                          {fmt(wallet.usage.pointsUsed)} 积分
+                          {wallet.usage.taskCount !== undefined ? ` · ${fmt(wallet.usage.taskCount)} 任务` : ''}
+                          {wallet.usage.pointsAdded !== undefined && wallet.usage.pointsAdded > 0
+                            ? ` · 领 ${fmt(wallet.usage.pointsAdded)}`
+                            : ''}
+                        </span>
+                      </div>
+                    )
+                    : null}
 
                   <div className={CSS.modelBox}>
                     <div className={CSS.modelName}>{modelId ?? '未知模型'}</div>

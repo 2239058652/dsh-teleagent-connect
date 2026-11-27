@@ -33,7 +33,17 @@ export const SIGN_PATH = '/superCowork/sapi' + INFER_PATH
 /** 业务端点（只带 X-Token，不签名）。 */
 export const USER_INFO_PATH = '/cowork/user_info'
 export const USER_CENTER_PATH = '/user/portal/companyStore/userCenter'
-export const USAGE_OVERVIEW_PATH = '/user/portal/usage/stats/overview'
+/**
+ * 今日用量统计。
+ *
+ * ⚠ 旧接口 `/superCowork/sapi/user/portal/usage/stats/overview` 已废弃
+ *   （2026-11-27 实测恒返 0，而官方门户有真实消耗）；新版门户走独立的
+ *   meter 网关（不带 /superCowork/sapi 前缀）：
+ *   `/meter/super-agent/user/portal/usage/summary?startDate=&endDate=`
+ *   → `{todayTaskCount, todayCallCount, todayPointsUsed, todayPointsAdded}`
+ *   （正是官方「用量统计」页四个卡片的数据源）。
+ */
+export const USAGE_SUMMARY_BASE = 'https://agent.teleai.com.cn/meter/super-agent/user/portal/usage/summary'
 export const DAY_TASK_PATH = '/user/portal/companyStore/v3/checkDayTask'
 export const CHECK_TASK_PATH = '/user/portal/companyStore/checkTask'
 export const DAILY_LOGIN_TYPE = 'daily_login'

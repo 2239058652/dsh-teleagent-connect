@@ -43,9 +43,17 @@ interface CheckinStatus {
   buttonText?: string
 }
 
+interface UsageInfo {
+  taskCount?: number
+  callCount?: number
+  pointsUsed?: number
+  pointsAdded?: number
+}
+
 interface WalletResponse {
   ok?: boolean
   balance?: BalanceInfo
+  usage?: UsageInfo
   checkin?: CheckinStatus
   error?: string
 }
@@ -375,6 +383,16 @@ export function TeleAgentCard(): React.JSX.Element {
                   {a.expireDays !== undefined ? ` · ${a.expireDays} 天后过期` : ''}
                 </div>
               ))}
+              {wallet?.usage?.pointsUsed !== undefined && (
+                <div style={{ fontSize: 12, color: C.labelSecondary }}>
+                  今日消耗：{fmt(wallet.usage.pointsUsed)} 积分
+                  {wallet.usage.taskCount !== undefined ? ` · ${fmt(wallet.usage.taskCount)} 任务` : ''}
+                  {wallet.usage.callCount !== undefined ? ` · ${fmt(wallet.usage.callCount)} 对话` : ''}
+                  {wallet.usage.pointsAdded !== undefined && wallet.usage.pointsAdded > 0
+                    ? ` · 新增 ${fmt(wallet.usage.pointsAdded)}`
+                    : ''}
+                </div>
+              )}
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 2 }}>
                 <button
                   type="button"
