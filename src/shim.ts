@@ -180,11 +180,13 @@ async function describeImage(
     stream: true,
   })
   try {
+    // 看图调用没有主请求那层空闲超时保护，单独给 90s 上限：
+    // flash 挂起（连接开着不出数据）时不能把整个请求无限期卡住。
     const res = await fetch(INFER_URL, {
       method: 'POST',
       headers: buildInferHeaders({ credential, body }),
       body,
-      signal,
+      signal: AbortSignal.any([signal, AbortSignal.timeout(90_000)]),
     })
     if (!res.ok) {
       logger?.warn(`dsh-teleagent-connect: 视觉桥看图失败（HTTP ${res.status}）`)
