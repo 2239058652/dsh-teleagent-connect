@@ -70,8 +70,9 @@ function formatWindow(tokens: number): string {
     const millions = tokens / 1_000_000
     return `${millions >= 10 ? Math.round(millions) : Number(millions.toFixed(1))}M`
   }
-  if (tokens >= 1000) return `${Math.round(tokens / 1000)}K`
-  return String(tokens)
+  // 65,536 这类精确上限不四舍五入成 66K——直接给完整数字，避免误读
+  if (tokens % 1000 === 0) return `${tokens / 1000}K`
+  return tokens >= 1000 ? `${(tokens / 1000).toFixed(1)}K` : String(tokens)
 }
 
 async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {

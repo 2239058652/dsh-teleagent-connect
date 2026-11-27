@@ -72,12 +72,12 @@ export interface TeleAgentModel {
  * ⚠ `model` 字段直接用官方 id；实测 3 个 id 全部可用（每个都发过真实请求）。
  */
 export const MODELS: readonly TeleAgentModel[] = [
-  { id: 'chat-pro', name: '智能', contextWindow: 1_000_000, maxTokens: 65_536, supportsImages: true, creditsRate: 0.6 },
-  { id: 'chat-flagship', name: '旗舰', contextWindow: 1_000_000, maxTokens: 65_536, supportsImages: false, creditsRate: 1.0 },
-  { id: 'chat-flash', name: '极速', contextWindow: 1_000_000, maxTokens: 65_536, supportsImages: true, creditsRate: 0.2 },
+  { id: 'chat-pro', name: '智能 · x0.6', contextWindow: 1_000_000, maxTokens: 65_536, supportsImages: true, creditsRate: 0.6 },
+  { id: 'chat-flagship', name: '旗舰 · x1.0', contextWindow: 1_000_000, maxTokens: 65_536, supportsImages: false, creditsRate: 1.0 },
+  { id: 'chat-flash', name: '极速 · x0.2', contextWindow: 1_000_000, maxTokens: 65_536, supportsImages: true, creditsRate: 0.2 },
   // —— 隐藏档位（不在官方选择器，API 实测仍可用；随下线风险自负）——
-  // { id: 'chat-lite', name: '轻量', contextWindow: 262_144, maxTokens: 65_536, supportsImages: false, creditsRate: 0.5 },
-  // { id: 'chat-nano', name: '轻速', contextWindow: 262_144, maxTokens: 65_536, supportsImages: false, creditsRate: 0.1 },
+  // { id: 'chat-lite', name: '轻量 · x0.5', contextWindow: 262_144, maxTokens: 65_536, supportsImages: false, creditsRate: 0.5 },
+  // { id: 'chat-nano', name: '轻速 · x0.1', contextWindow: 262_144, maxTokens: 65_536, supportsImages: false, creditsRate: 0.1 },
 ]
 
 /** 全部模型（展示顺序即此顺序）。 */
