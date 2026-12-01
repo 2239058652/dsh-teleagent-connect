@@ -23,7 +23,7 @@ https://agent.teleai.com.cn/superCowork/sapi/api/v1/chat/completions
 | modelID | 名称 | 上下文 | 输出 | 图片 | 积分倍率 |
 |---|---|---|---|---|---|
 | `chat-pro` | 智能（智能路由） | 1M（云电脑设置页） | 65536 | ✅ | x0.6 |
-| `chat-flagship` | 旗舰 | 1M（云电脑设置页） | 65536 | ❌ | x1.0 |
+| `chat-flagship` | 旗舰 | 1M（云电脑设置页） | 65536 | ✅（桥转述） | x1.0 |
 | `chat-flash` | 极速 | 1M（云电脑设置页） | 65536 | ✅ | x0.2 |
 | `xing4.1-preview` | Xing4.1-Preview（尝鲜，限时免费） | 1,024,000（官方公布：896K 入 + 128K 出） | 128,000 | ✅（桥转述） | 免费 |
 

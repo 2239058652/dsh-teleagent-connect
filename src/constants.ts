@@ -83,7 +83,7 @@ export interface TeleAgentModel {
 /**
  * 静态模型表。
  *
- * 只列官方在售的 3 个（网页选择器 / 云电脑设置页「预置模型 3 模型」，2026-11-26）。
+ * 只列官方在售的 3 个预置档 + 尝鲜档（网页选择器 / 云电脑设置页，2026-11-26/12-01）。
  *
  * ⚠ 曾有 `chat-lite`（x0.5）/ `chat-nano`（x0.1，256K 上下文实测）两个隐藏档位：
  *   不在官方选择器里，但 2026-11-26 API 实测仍正常路由（200 出流）。因不在售
@@ -95,13 +95,15 @@ export interface TeleAgentModel {
  *     按请求可选，API 裸请求的默认档位可能低于 1M；若日后出现 >400K 的 400
  *     报错，回来查这个参数。窗口按**输入+输出总量**计。
  *
- * ⚠ `model` 字段直接用官方 id；实测 3 个 id 全部可用（每个都发过真实请求）。
+ * ⚠ `model` 字段直接用官方 id；3 个预置档实测可用（每个都发过真实请求），
+ *   `xing4.1-preview` 仅有 model-options 元数据佐证（刚上线，未发过真实推理请求）——
+ *   首次使用若 400/404，先确认官方没把这个尝鲜档下线。
  */
 export const MODELS: readonly TeleAgentModel[] = [
   // ⚠ 图片声明 2026-11-27 起为「视觉桥」语义：网关只允许 chat-flash 收图
   //   （实测 chat-pro 1 次收图但模型看不见 + 2 次 400 1210）。shim 对非 flash
   //   模型的带图请求自动做 flash 看图 → 文字描述替换（见 shim.ts bridgeVision），
-  //   所以三个在售档位都可以声明 supportsImages: true，DSH 放行附图，
+  //   所以全部在售档位都声明 supportsImages: true，DSH 放行附图，
   //   实际视觉质量以描述转述为准。
   { id: 'chat-pro', name: '智能 · x0.6', contextWindow: 1_000_000, maxTokens: 65_536, supportsImages: true, creditsRate: 0.6 },
   { id: 'chat-flagship', name: '旗舰 · x1.0', contextWindow: 1_000_000, maxTokens: 65_536, supportsImages: true, creditsRate: 1.0 },

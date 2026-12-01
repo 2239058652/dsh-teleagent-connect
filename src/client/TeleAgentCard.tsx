@@ -151,8 +151,12 @@ function formatWindow(tokens: number): string {
  */
 function displayNameOf(m: { id: string; name?: string }): string {
   const raw = m.name ?? ''
+  // 目录 name 带展示后缀（「智能 · x0.6」给选择器、「… · 免费」给免费档），
+  // 表格里倍率单独一列，剥掉后缀避免重复
   const idx = raw.lastIndexOf(' · x')
-  return idx > 0 ? raw.slice(0, idx) : raw === '' ? m.id : raw
+  const freeIdx = raw.lastIndexOf(' · 免费')
+  const cut = Math.max(idx, freeIdx)
+  return cut > 0 ? raw.slice(0, cut) : raw === '' ? m.id : raw
 }
 
 /** 表格表头 / 数值单元格的共用样式。 */
@@ -529,7 +533,7 @@ export function TeleAgentCard(): React.JSX.Element {
         </div>
         <div style={{ fontSize: 11, color: C.labelTertiary, marginTop: 6 }}>
           取消勾选即从模型选择器移除；上下文为输入+输出总量（官方 API 不公布，1M 来自云电脑设置页）；
-          三个模型都可发图 —— 网关只允许极速收图，智能/旗舰的图片由极速代读后以文字描述转交（同一张图只识别一次）；
+          全部模型都可发图 —— 网关只允许极速收图，其余模型的图片由极速代读后以文字描述转交（同一张图只识别一次）；
           积分按 tokens × 倍率计费，每天记得领签到积分。
         </div>
       </div>
