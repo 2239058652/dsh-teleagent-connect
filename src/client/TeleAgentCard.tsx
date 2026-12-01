@@ -522,7 +522,7 @@ export function TeleAgentCard(): React.JSX.Element {
                 {m.supportsImages ? '✓' : '—'}
               </span>
               <span style={{ ...CELL_NUM, ...MONO, color: C.labelSecondary }}>
-                x{m.creditsRate}
+                {m.creditsRate > 0 ? `x${m.creditsRate}` : '免费'}
               </span>
             </label>
           ))}

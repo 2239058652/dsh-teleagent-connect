@@ -25,8 +25,10 @@ https://agent.teleai.com.cn/superCowork/sapi/api/v1/chat/completions
 | `chat-pro` | 智能（智能路由） | 1M（云电脑设置页） | 65536 | ✅ | x0.6 |
 | `chat-flagship` | 旗舰 | 1M（云电脑设置页） | 65536 | ❌ | x1.0 |
 | `chat-flash` | 极速 | 1M（云电脑设置页） | 65536 | ✅ | x0.2 |
+| `xing4.1-preview` | Xing4.1-Preview（尝鲜，限时免费） | 1,024,000（官方公布：896K 入 + 128K 出） | 128,000 | ✅（桥转述） | 免费 |
 
-只列官方在售的 3 个（网页选择器 / 云电脑设置页一致）。曾有 `chat-lite`
+列出官方在售的 3 个预置档 + 尝鲜档 `xing4.1-preview`（星辰自研开源模型本体，
+285B/17B MoE、Apache 2.0，限时免费期倍率为空按 0 计）。曾有 `chat-lite`
 （x0.5）/ `chat-nano`（x0.1）两个隐藏档位——不在官方选择器但 API 实测仍可
 路由（nano 实测 256K 上下文），随时可能下线，插件不收录；要用见
 `src/constants.ts` 里的注释行。

@@ -106,6 +106,12 @@ export const MODELS: readonly TeleAgentModel[] = [
   { id: 'chat-pro', name: '智能 · x0.6', contextWindow: 1_000_000, maxTokens: 65_536, supportsImages: true, creditsRate: 0.6 },
   { id: 'chat-flagship', name: '旗舰 · x1.0', contextWindow: 1_000_000, maxTokens: 65_536, supportsImages: true, creditsRate: 1.0 },
   { id: 'chat-flash', name: '极速 · x0.2', contextWindow: 1_000_000, maxTokens: 65_536, supportsImages: true, creditsRate: 0.2 },
+  // —— 尝鲜档（category: frontier，限时免费）——
+  // 星辰自研开源模型本体（285B/17B MoE，昇腾 910C 训练，Apache 2.0，2026-11-23 上线）。
+  // 官方首次给出上下文数值：input 896K + output 128K = 总量 1,024,000；points_multiplier
+  // 为空（免费期，显示「免费」）。纯文本模型无视觉，发图走视觉桥转述。
+  // ⚠ 尝鲜档随时可能下线，下线后请求 400，删除本行重新构建即可。
+  { id: 'xing4.1-preview', name: 'Xing4.1-Preview · 免费', contextWindow: 1_024_000, maxTokens: 128_000, supportsImages: true, creditsRate: 0 },
   // —— 隐藏档位（不在官方选择器，API 实测仍可用；随下线风险自负）——
   // { id: 'chat-lite', name: '轻量 · x0.5', contextWindow: 262_144, maxTokens: 65_536, supportsImages: false, creditsRate: 0.5 },
   // { id: 'chat-nano', name: '轻速', contextWindow: 262_144, maxTokens: 65_536, supportsImages: false, creditsRate: 0.1 },
