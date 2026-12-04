@@ -26,6 +26,8 @@ https://agent.teleai.com.cn/superCowork/sapi/api/v1/chat/completions
 | `chat-flagship` | 旗舰 | 1M（云电脑设置页） | 65536 | ✅（桥转述） | x1.0 |
 | `chat-flash` | 极速 | 1M（云电脑设置页） | 65536 | ✅ | x0.2 |
 | `xing4.1-preview` | Xing4.1-Preview（尝鲜，限时免费） | 1,024,000（官方公布：896K 入 + 128K 出） | 128,000 | ✅（桥转述） | 免费 |
+| `qwen4-max` | Qwen4-Max（尝鲜） | 1M（未验证，官方未公布） | 65536 | ✅（桥转述） | x2.1 |
+| `kimi-k3.1-pro-a` | Kimi K3.1 Pro（尝鲜） | 1M（未验证，官方未公布） | 65536 | ✅（桥转述） | x4.3 |
 
 列出官方在售的 3 个预置档 + 尝鲜档 `xing4.1-preview`（星辰自研开源模型本体，
 285B/17B MoE、Apache 2.0，限时免费期倍率为空按 0 计）。曾有 `chat-lite`

@@ -83,7 +83,8 @@ export interface TeleAgentModel {
 /**
  * 静态模型表。
  *
- * 只列官方在售的 3 个预置档 + 尝鲜档（网页选择器 / 云电脑设置页，2026-11-26/12-01）。
+ * 只列官方在售的 3 个预置档 + 尝鲜档（网页选择器 / 云电脑设置页，2026-11-26/12-01，
+ * 2026-12-04 新增 qwen4-max / kimi-k3.1-pro-a 两个第三方尝鲜档）。
  *
  * ⚠ 曾有 `chat-lite`（x0.5）/ `chat-nano`（x0.1，256K 上下文实测）两个隐藏档位：
  *   不在官方选择器里，但 2026-11-26 API 实测仍正常路由（200 出流）。因不在售
@@ -114,6 +115,12 @@ export const MODELS: readonly TeleAgentModel[] = [
   // 为空（免费期，显示「免费」）。纯文本模型无视觉，发图走视觉桥转述。
   // ⚠ 尝鲜档随时可能下线，下线后请求 400，删除本行重新构建即可。
   { id: 'xing4.1-preview', name: 'Xing4.1-Preview · 免费', contextWindow: 1_024_000, maxTokens: 128_000, supportsImages: true, creditsRate: 0 },
+  // qwen4-max / kimi-k3.1-pro-a：第三方尝鲜档（2026-12 上线）。官方 capabilities
+  // 标 input.image: true——但该字段对 chat-* 全程不可信，网关入口是否放行未实测；
+  // 保守起见走视觉桥（保证能发图），若要启用原生视觉需先实测 1210 是否放行。
+  // context_limit 官方未给数值，按尝鲜档惯例声明 1M（未验证，超限 400 再调）。
+  { id: 'qwen4-max', name: 'Qwen4-Max · x2.1', contextWindow: 1_000_000, maxTokens: 65_536, supportsImages: true, creditsRate: 2.1 },
+  { id: 'kimi-k3.1-pro-a', name: 'Kimi K3.1 Pro · x4.3', contextWindow: 1_000_000, maxTokens: 65_536, supportsImages: true, creditsRate: 4.3 },
   // —— 隐藏档位（不在官方选择器，API 实测仍可用；随下线风险自负）——
   // { id: 'chat-lite', name: '轻量 · x0.5', contextWindow: 262_144, maxTokens: 65_536, supportsImages: false, creditsRate: 0.5 },
   // { id: 'chat-nano', name: '轻速', contextWindow: 262_144, maxTokens: 65_536, supportsImages: false, creditsRate: 0.1 },
