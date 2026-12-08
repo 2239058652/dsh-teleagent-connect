@@ -1,0 +1,35 @@
+name: build-tls-proxy
+
+# 云端编译 tls-proxy（本地无需安装 Rust 工具链）
+# 触发：手动 dispatch，或 tls-proxy/ 下有改动
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'tls-proxy/**'
+      - '.github/workflows/build-tls-proxy.yml'
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: tls-proxy
+
+      - name: Build
+        working-directory: tls-proxy
+        run: cargo build --release
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: teleagent-tls-proxy-windows-x64
+          path: tls-proxy/target/release/teleagent-tls-proxy.exe
+          if-no-files-found: error

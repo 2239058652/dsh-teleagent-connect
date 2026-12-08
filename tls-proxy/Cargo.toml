@@ -1,15 +1,19 @@
 [package]
 name = "teleagent-tls-proxy"
 version = "0.1.0"
-edition = "2021"
+edition = "2024"
 rust-version = "1.96"
 description = "TeleAgent 本地 TLS 指纹对齐代理：接收明文 HTTP，以浏览器 profile 重发到上游"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-rama = { version = "0.4.0", features = ["http-full", "boring"] }
+# ⚠ 依赖 rama 的 main 分支而非 crates.io 0.4.0：
+# 本项目的构造照抄 examples/src/http_mitm_proxy_emulate_boring.rs，该示例与
+# ProfileEmulateLayer / ConnectionProfileCompiler 等 API 只存在于 main（0.4.0
+# 稳定版只有旧的 UserAgentEmulate* 系列，无 MITM emulate 示例）。
+# main 分支 API 可能变动导致构建失败——届时用最新示例重新对齐即可。
+rama = { git = "https://github.com/plabayo/rama", branch = "main", features = ["http-full", "boring"] }
 tokio = { version = "1", features = ["full"] }
-anyhow = "1"
 
 [profile.release]
 strip = true
