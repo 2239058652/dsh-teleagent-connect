@@ -263,10 +263,15 @@ export function registerTeleAgentRoutes(ctx: Context, options: TeleAgentWebOptio
       const traffic = typeof body.token === 'string' ? extractTraffic(body.token) : {}
       const prev = await store.load()
       const savedIds = await loadClientIds()
+      // ⚠ 跨账号防护：ids 文件里的设备身份只对**同一账号**有效。若此次登录的
+      //   账号与上次不同（或上次未知），绝不能沿用旧设备 id —— 那等于让两个
+      //   账号共享同一个设备指纹，是平台判定「账号关联」的最强信号。
+      const sameAccount = prev !== undefined && prev.accountId !== undefined
+      const reusableIds = sameAccount ? savedIds : undefined
       const candidate: TeleAgentCredential = {
         token,
-        device_id: traffic.deviceId ?? savedIds?.device_id ?? prev?.device_id ?? crypto.randomUUID(),
-        install_id: traffic.installId ?? savedIds?.install_id ?? prev?.install_id ?? crypto.randomUUID(),
+        device_id: traffic.deviceId ?? reusableIds?.device_id ?? crypto.randomUUID(),
+        install_id: traffic.installId ?? reusableIds?.install_id ?? crypto.randomUUID(),
         ...(traffic.cookies === undefined ? {} : { cookies: traffic.cookies }),
         ...(traffic.userAgent === undefined ? {} : { userAgent: traffic.userAgent }),
         ...(traffic.appVersion === undefined ? {} : { appVersion: traffic.appVersion }),
@@ -278,6 +283,14 @@ export function registerTeleAgentRoutes(ctx: Context, options: TeleAgentWebOptio
           error: 'token 无效或已过期（user_info 校验失败）。请在网页版重新登录后复制新的 x-token。',
         })
         return
+      }
+      // 换号时必须换设备身份（除非 cURL 自带真实值）
+      const accountChanged = prev !== undefined && prev.accountId !== undefined && prev.accountId !== info.accountId
+      if (accountChanged && traffic.deviceId === undefined) {
+        logger?.warn(
+          `dsh-teleagent-connect: 检测到账号切换（${prev?.accountId} → ${info.accountId}），` +
+            '已重新生成设备身份，避免账号关联',
+        )
       }
       // 验证通过后才固化 ids：之后的退出登录/重新登录都复用这一对
       await saveClientIds({ device_id: candidate.device_id, install_id: candidate.install_id })

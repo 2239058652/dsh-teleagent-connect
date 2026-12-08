@@ -180,6 +180,8 @@ async function describeImage(
     stream: true,
   })
   try {
+    // 节奏控制：桥调用也是一次真实上游请求，同样受最小间隔约束
+    await respectRequestGap()
     // 看图调用没有主请求那层空闲超时保护，单独给 90s 上限：
     // flash 挂起（连接开着不出数据）时不能把整个请求无限期卡住。
     const res = await fetch(inferUpstreamUrl(), {
@@ -287,8 +289,9 @@ async function bridgeVision(
     const onClose = (): void => abort.abort()
     res.once('close', onClose)
     const rawBody = (await readBody(req)).toString('utf8')
+    // 视觉桥会先打一次上游（flash 看图），它内部已做节奏控制；
+    // 主请求的节奏控制放在 fetch 之前（见下方 respectRequestGap）。
     const body = await bridgeVision(rawBody, credential, abort.signal, logger)
-    // 请求间最小间隔：官方客户端是人类节奏，agent 循环的毫秒级连发是强自动化特征
     await respectRequestGap()
     const headers = buildInferHeaders({ credential, body })
 

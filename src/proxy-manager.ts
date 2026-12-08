@@ -59,7 +59,10 @@ function candidateExePaths(): string[] {
 async function probePort(port: number, host = '127.0.0.1', timeoutMs = 1000): Promise<boolean> {
   return new Promise((done) => {
     const socket = connect({ port, host })
+    let settled = false
     const finish = (ok: boolean): void => {
+      if (settled) return
+      settled = true
       socket.removeAllListeners()
       socket.destroy()
       done(ok)
@@ -167,14 +170,27 @@ function spawnProxy(exe: string, port: number, logger: ProxyLogger): ChildProces
   }
 }
 
-/** 优雅停止子进程：先 kill，5s 内不退则强杀。 */
+/**
+ * 优雅停止子进程：先 SIGTERM，5s 内不退则 SIGKILL。
+ *
+ * ⚠ `child.once('exit')` 在进程**已经退出后**注册会永远等不到事件（Node 的
+ *   ChildProcess 只在退出那一刻发一次），所以先复查 exitCode，并在 race 里
+ *   同时监听 poll ——否则每次关闭 DSH 都要白等 5 秒。
+ */
 async function stopChild(child: ChildProcess, logger: ProxyLogger): Promise<void> {
   if (child.exitCode !== null || child.killed) return
   try {
+    const exitedPromise = new Promise<boolean>((done) => {
+      if (child.exitCode !== null) {
+        done(true)
+        return
+      }
+      child.once('exit', () => done(true))
+    })
     child.kill()
     const exited = await Promise.race([
-      new Promise<boolean>((done) => child.once('exit', () => done(true))),
-      new Promise<boolean>((done) => setTimeout(() => done(false), 5000)),
+      exitedPromise,
+      new Promise<boolean>((done) => setTimeout(() => done(child.exitCode !== null), 5000)),
     ])
     if (!exited) {
       child.kill('SIGKILL')

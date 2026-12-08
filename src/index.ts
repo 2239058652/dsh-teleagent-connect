@@ -109,9 +109,14 @@ export function apply(ctx: Context, _config: Record<string, never> = {}): void {
       await shim.ready
     } catch (error) {
       ctx.logger.error('dsh-teleagent-connect: shim 启动失败，provider 未注册', error)
+      // 清理已拉起的外部进程，避免留下孤儿
+      await proxy.stop().catch(() => {})
       return
     }
-    if (disposed) return
+    if (disposed) {
+      await proxy.stop().catch(() => {})
+      return
+    }
 
     // ── 模型禁用清单的写入口 ──────────────────────────────────────
     let reapply: (() => void) | undefined
