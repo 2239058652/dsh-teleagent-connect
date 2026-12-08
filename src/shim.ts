@@ -32,8 +32,8 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { once } from 'node:events'
-import { buildInferHeaders, INFER_URL, type SignCredential } from './sign.ts'
-import { VISION_BRIDGE_MODEL, VISION_BRIDGE_PROMPT } from './constants.ts'
+import { buildInferHeaders, INFER_UPSTREAM_URL as INFER_URL, type SignCredential } from './sign.ts'
+import { REQUEST_TIMEOUT_MS, VISION_BRIDGE_MODEL, VISION_BRIDGE_PROMPT } from './constants.ts'
 
 export interface ShimLogger {
   info(...args: unknown[]): void
@@ -305,7 +305,8 @@ async function bridgeVision(
         method: 'POST',
         headers,
         body,
-        signal: abort.signal,
+        // 客户端断开或上游超时（120s 无进展）都会中止请求
+        signal: AbortSignal.any([abort.signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]),
       }))
       if (upstream.ok) {
         await pipeThrough(upstream, res, abort.signal, waitFor)

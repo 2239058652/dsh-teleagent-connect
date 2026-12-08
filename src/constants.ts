@@ -51,6 +51,9 @@ export const DAILY_LOGIN_TYPE = 'daily_login'
 export const ROUTE_TARGET = 'ops-gateway'
 export const USER_AGENT = 'super-agent/1.0'
 
+/** 上游请求超时。 */
+export const REQUEST_TIMEOUT_MS = 120_000
+
 /**
  * 视觉桥模型。
  *

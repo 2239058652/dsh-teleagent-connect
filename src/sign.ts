@@ -162,6 +162,8 @@ export function buildInferHeaders(args: {
   }
   if (credential.device_id !== undefined) headers['x-superagent-device-id'] = credential.device_id
   if (installId !== '') headers['x-superagent-install-id'] = installId
+  const proxyAuth = proxyAuthorizationValue()
+  if (proxyAuth !== undefined) headers['proxy-authorization'] = proxyAuth
   return headers
 }
 
@@ -183,3 +185,37 @@ export function buildBusinessHeaders(credential: SignCredential): Record<string,
 
 /** 推理端点完整 URL。 */
 export const INFER_URL = API_BASE + INFER_PATH
+
+// ── 本地 TLS 指纹代理（可选，学习研究用）────────────────────────
+//
+// Node 的 TLS 握手指纹（JA3/JA4）与官方客户端不同且 JS 无法伪造——这是
+// 直连式插件最后一块无法修复的检测面。解决方案见 tls-proxy/（Rama +
+// BoringSSL 浏览器 profile 重放）：
+//
+// ```
+// shim → 明文 HTTP → 本地 tls-proxy（127.0.0.1:45678）→ 仿指纹连接 → 上游
+// ```
+//
+// 通过 TELEAGENT_PROXY_URL 启用（如 `http://127.0.0.1:45678`）。启用后：
+// - 请求发往代理（路径不变；代理改写 authority 并按 profile 重放 TLS）
+// - 附加 Proxy-Authorization 头，用户名里的标签（如 `john-ua_chrome`）选择
+//   浏览器 profile，与 tls-proxy 的 ProxyAuthLayer 约定一致
+// - 签名不受影响：v1 签名只覆盖请求体与固定字段，代理不改动请求体
+
+/** 本地 TLS 指纹代理地址；未设置时直连上游。 */
+export const PROXY_URL = process.env.TELEAGENT_PROXY_URL ?? ''
+
+/** profile 标签（对应 rama 内嵌数据库，默认 Chrome）。 */
+export const PROXY_PROFILE = process.env.TELEAGENT_PROXY_PROFILE ?? 'john-ua_chrome'
+
+const PROXY_USER = PROXY_PROFILE
+const PROXY_PASS = process.env.TELEAGENT_PROXY_PASS ?? 'secret'
+
+/** 推理请求的实际出口：配置了代理则走代理，否则直连。 */
+export const INFER_UPSTREAM_URL = PROXY_URL !== '' ? PROXY_URL + INFER_PATH : API_BASE + INFER_PATH
+
+/** 经代理时的 Proxy-Authorization 头值（Basic，标签+密码）。 */
+function proxyAuthorizationValue(): string | undefined {
+  if (PROXY_URL === '') return undefined
+  return 'Basic ' + Buffer.from(`${PROXY_USER}:${PROXY_PASS}`).toString('base64')
+}
