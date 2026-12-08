@@ -32,7 +32,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { once } from 'node:events'
-import { buildInferHeaders, INFER_UPSTREAM_URL as INFER_URL, respectRequestGap, type SignCredential } from './sign.ts'
+import { buildInferHeaders, inferUpstreamUrl, respectRequestGap, type SignCredential } from './sign.ts'
 import { REQUEST_TIMEOUT_MS, VISION_BRIDGE_MODEL, VISION_BRIDGE_PROMPT } from './constants.ts'
 
 export interface ShimLogger {
@@ -182,7 +182,7 @@ async function describeImage(
   try {
     // 看图调用没有主请求那层空闲超时保护，单独给 90s 上限：
     // flash 挂起（连接开着不出数据）时不能把整个请求无限期卡住。
-    const res = await fetch(INFER_URL, {
+    const res = await fetch(inferUpstreamUrl(), {
       method: 'POST',
       headers: buildInferHeaders({ credential, body }),
       body,
@@ -303,7 +303,7 @@ async function bridgeVision(
       }
     }
     try {
-      const upstream = await waitFor(fetch(INFER_URL, {
+      const upstream = await waitFor(fetch(inferUpstreamUrl(), {
         method: 'POST',
         headers,
         body,
@@ -424,3 +424,4 @@ async function bridgeVision(
     },
   }
 }
+

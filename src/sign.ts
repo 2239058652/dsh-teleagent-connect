@@ -252,8 +252,22 @@ export const INFER_URL = API_BASE + INFER_PATH
 //   浏览器 profile，与 tls-proxy 的 ProxyAuthLayer 约定一致
 // - 签名不受影响：v1 签名只覆盖请求体与固定字段，代理不改动请求体
 
-/** 本地 TLS 指纹代理地址；未设置时直连上游。 */
-export const PROXY_URL = process.env.TELEAGENT_PROXY_URL ?? ''
+/** 本地 TLS 指纹代理地址；由 proxy-manager 在插件启动时注入，空串 = 直连。 */
+let proxyBaseUrl = process.env.TELEAGENT_PROXY_URL ?? ''
+
+/**
+ * 注入运行期代理地址（index.ts 在代理就绪后调用）。
+ *
+ * 不用模块级常量：代理是**异步**拉起的，模块加载时还不知道它能否起来。
+ */
+export function setProxyBaseUrl(url: string): void {
+  proxyBaseUrl = url
+}
+
+/** 当前生效的推理出口（代理或直连）。 */
+export function inferUpstreamUrl(): string {
+  return proxyBaseUrl !== '' ? proxyBaseUrl + '/superCowork/sapi' + INFER_PATH : API_BASE + INFER_PATH
+}
 
 /** profile 标签（对应 rama 内嵌数据库，默认 Chrome）。 */
 export const PROXY_PROFILE = process.env.TELEAGENT_PROXY_PROFILE ?? 'john-ua_chrome'
@@ -261,17 +275,8 @@ export const PROXY_PROFILE = process.env.TELEAGENT_PROXY_PROFILE ?? 'john-ua_chr
 const PROXY_USER = PROXY_PROFILE
 const PROXY_PASS = process.env.TELEAGENT_PROXY_PASS ?? 'secret'
 
-/**
- * 推理请求的实际出口：配置了代理则走代理，否则直连。
- *
- * ⚠ 走代理时必须带上完整上游路径前缀（`/superCowork/sapi`）：代理按「保留 path、
- *   只改写 authority」的方式转发，少这个前缀就会 404。
- */
-export const INFER_UPSTREAM_URL =
-  PROXY_URL !== '' ? PROXY_URL + '/superCowork/sapi' + INFER_PATH : API_BASE + INFER_PATH
-
 /** 经代理时的 Proxy-Authorization 头值（Basic，标签+密码）。 */
 function proxyAuthorizationValue(): string | undefined {
-  if (PROXY_URL === '') return undefined
+  if (proxyBaseUrl === '') return undefined
   return 'Basic ' + Buffer.from(`${PROXY_USER}:${PROXY_PASS}`).toString('base64')
 }

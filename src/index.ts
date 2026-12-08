@@ -33,6 +33,8 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import type { SignCredential } from './sign.ts'
+import { setProxyBaseUrl } from './sign.ts'
+import { startManagedProxy } from './proxy-manager.ts'
 import { TeleAgentAuthStore } from './auth.ts'
 import { TeleAgentModelStore, teleagentModelsPath } from './model-store.ts'
 import { registerTeleAgentRoutes } from './web.ts'
@@ -69,11 +71,18 @@ export function apply(ctx: Context, _config: Record<string, never> = {}): void {
   const modelStore = new TeleAgentModelStore(teleagentModelsPath())
   modelStore.loadSync()
 
-  /** shim 的签名头需要 `token / device_id / install_id` 三件套。 */
+  /** shim 的签名头需要 `token / device_id / install_id` + 伪装材料（cookie/UA/版本）。 */
   const credentials = async (): Promise<SignCredential | undefined> => {
     const credential = await store.load()
     if (credential === undefined) return undefined
-    return { token: credential.token, device_id: credential.device_id, install_id: credential.install_id }
+    return {
+      token: credential.token,
+      device_id: credential.device_id,
+      install_id: credential.install_id,
+      ...(credential.cookies === undefined ? {} : { cookies: credential.cookies }),
+      ...(credential.userAgent === undefined ? {} : { userAgent: credential.userAgent }),
+      ...(credential.appVersion === undefined ? {} : { appVersion: credential.appVersion }),
+    }
   }
 
   // 启动时先读一次登录态，避免第一个请求等磁盘
@@ -81,6 +90,15 @@ export function apply(ctx: Context, _config: Record<string, never> = {}): void {
 
   void (async () => {
     let teleagent: TeleAgentAdapter | undefined
+
+    // ── 指纹代理：自动发现 exe、拉起、注入地址、退出时清理 ──────────
+    const proxy = await startManagedProxy(ctx.logger)
+    if (proxy.available) {
+      setProxyBaseUrl(proxy.baseUrl)
+      ctx.effect(() => () => {
+        void proxy.stop().catch(() => {})
+      })
+    }
 
     const shim = createTeleAgentShim({ credentials, logger: ctx.logger })
     ctx.effect(() => () => {
