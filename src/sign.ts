@@ -211,8 +211,14 @@ export const PROXY_PROFILE = process.env.TELEAGENT_PROXY_PROFILE ?? 'john-ua_chr
 const PROXY_USER = PROXY_PROFILE
 const PROXY_PASS = process.env.TELEAGENT_PROXY_PASS ?? 'secret'
 
-/** 推理请求的实际出口：配置了代理则走代理，否则直连。 */
-export const INFER_UPSTREAM_URL = PROXY_URL !== '' ? PROXY_URL + INFER_PATH : API_BASE + INFER_PATH
+/**
+ * 推理请求的实际出口：配置了代理则走代理，否则直连。
+ *
+ * ⚠ 走代理时必须带上完整上游路径前缀（`/superCowork/sapi`）：代理按「保留 path、
+ *   只改写 authority」的方式转发，少这个前缀就会 404。
+ */
+export const INFER_UPSTREAM_URL =
+  PROXY_URL !== '' ? PROXY_URL + '/superCowork/sapi' + INFER_PATH : API_BASE + INFER_PATH
 
 /** 经代理时的 Proxy-Authorization 头值（Basic，标签+密码）。 */
 function proxyAuthorizationValue(): string | undefined {
