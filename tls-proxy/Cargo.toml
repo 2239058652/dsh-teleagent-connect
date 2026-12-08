@@ -12,7 +12,7 @@ license = "MIT OR Apache-2.0"
 # ProfileEmulateLayer / ConnectionProfileCompiler 等 API 只存在于 main（0.4.0
 # 稳定版只有旧的 UserAgentEmulate* 系列，无 MITM emulate 示例）。
 # main 分支 API 可能变动导致构建失败——届时用最新示例重新对齐即可。
-rama = { git = "https://github.com/plabayo/rama", branch = "main", features = ["http-full", "boring"] }
+rama = { git = "https://github.com/plabayo/rama", branch = "main", features = ["http-full", "boring", "ua", "ua-embed-profiles"] }
 tokio = { version = "1", features = ["full"] }
 
 [profile.release]

@@ -48,7 +48,7 @@ use rama::{
     extensions::{Extension, ExtensionsRef},
     graceful::{Scope, WeakScope},
     http::{
-        Body, BodyLimitLayer, HeaderName, HeaderValue, Request, Response, StatusCode, Uri,
+        Body, BodyLimitLayer, HeaderName, HeaderValue, Request, Response, StatusCode,
         client::EasyHttpWebClient,
         layer::{
             map_response_body::MapResponseBodyLayer,
@@ -58,6 +58,7 @@ use rama::{
         server::HttpServer,
     },
     layer::{AddInputExtensionLayer, ConsumeErrLayer},
+    net::uri::Uri,
     service::{BoxService, service_fn},
     tcp::server::TcpListener,
     telemetry::tracing::{
@@ -86,6 +87,10 @@ const DEFAULT_UPSTREAM_AUTHORITY: &str = "agent.teleai.com.cn";
 
 /// 响应头：报告本次实际选中的 profile UA，便于自检。
 const EMULATED_USER_AGENT: HeaderName = HeaderName::from_static("x-emulated-user-agent");
+
+/// rama 的 HeaderName 不提供 USER_AGENT/HOST 常量（0.5.0 实测），自行定义。
+const HDR_USER_AGENT: HeaderName = HeaderName::from_static("user-agent");
+const HDR_HOST: HeaderName = HeaderName::from_static("host");
 
 /// 在响应上附带本次选中的 profile UA（自检用）。
 #[derive(Debug, Clone)]
@@ -201,23 +206,30 @@ async fn forward(req: Request) -> Result<Response, std::convert::Infallible> {
 
     // 注入 UA：ProfileEmulateLayer 的 auto-detect 用它选 profile
     if let Ok(value) = HeaderValue::from_str(&state.emulate_user_agent) {
-        req.headers_mut().insert(HeaderName::USER_AGENT, value);
+        req.headers_mut().insert(HDR_USER_AGENT, value);
     }
 
     // 改写 URI：origin-form（shim 发来的 Host 是 127.0.0.1）→ 上游 authority。
-    // 路径与查询串原样保留（签名覆盖请求体，与 URI 无关；Host 头单独改写）。
+    // ⚠ rama 0.5.0 的 Uri 是自研类型（rama-net::uri::Uri），没有 http crate 的
+    //   path_and_query()，所以用字符串重组：提取 path+query 后拼完整绝对 URI。
+    //   路径与查询串原样保留（签名只覆盖请求体，与 URI 无关）。
     let (mut parts, body) = req.into_parts();
-    let pq = parts
-        .uri
-        .path_and_query()
-        .map(|v| v.as_str().to_owned())
-        .unwrap_or_else(|| "/".to_string());
-    parts.uri = match Uri::builder()
-        .scheme("https")
-        .authority(&*state.upstream_authority)
-        .path_and_query(pq)
-        .build()
-    {
+    let uri_str = parts.uri.to_string();
+    let path_and_query = if uri_str.starts_with('/') {
+        uri_str
+    } else if let Some(scheme_end) = uri_str.find("://") {
+        let rest = &uri_str[scheme_end + 3..];
+        match rest.find('/') {
+            Some(i) => rest[i..].to_string(),
+            None => "/".to_string(),
+        }
+    } else if uri_str.is_empty() {
+        "/".to_string()
+    } else {
+        format!("/{uri_str}")
+    };
+    let new_uri_str = format!("https://{}{}", state.upstream_authority, path_and_query);
+    parts.uri = match new_uri_str.parse::<Uri>() {
         Ok(uri) => uri,
         Err(err) => {
             tracing::error!("uri rewrite failed: {err:?}");
@@ -225,7 +237,7 @@ async fn forward(req: Request) -> Result<Response, std::convert::Infallible> {
         }
     };
     if let Ok(value) = HeaderValue::from_str(&state.upstream_authority) {
-        parts.headers.insert(HeaderName::HOST, value);
+        parts.headers.insert(HDR_HOST, value);
     }
 
     match state.client.serve(Request::from_parts(parts, body)).await {
