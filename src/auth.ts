@@ -17,9 +17,9 @@ import { dirname, join } from 'node:path'
 export interface TeleAgentCredential {
   /** `<tenant>:<JWT>`，直接当 X-Token 用 */
   token: string
-  /** 客户端自造的设备 UUID，持久化后恒定 */
+  /** 设备 UUID。优先用官方客户端真实值（从 cURL 解析），否则自造 */
   device_id: string
-  /** 客户端自造的安装 UUID，参与签名 m1，持久化后恒定 */
+  /** 安装 UUID，参与签名 m1。同上 */
   install_id: string
   /** 登录账号 id（来自 user_info，展示用） */
   accountId?: string
@@ -30,6 +30,17 @@ export interface TeleAgentCredential {
   /** token 过期时间（ms，从 JWT exp 解出） */
   expiresAt?: number
   savedAt?: number
+  /**
+   * 官方客户端的 Cookie 罐（从粘贴的 cURL 解析）。
+   *
+   * ⚠ 伪装用：官方网页版每个请求带 9 个 cookie（operationToken、x-token、
+   *   sensorsdata…），而我们之前一个都不带——这是最简单的二值特征。
+   */
+  cookies?: Record<string, string>
+  /** 官方客户端的 User-Agent（从 cURL 解析），覆盖默认 super-agent/1.0 */
+  userAgent?: string
+  /** 官方客户端版本（从 cURL 的 x-app-version 解析），覆盖默认 2.5.0 */
+  appVersion?: string
 }
 
 /** DSH 数据目录。 */

@@ -112,6 +112,52 @@ export interface SignCredential {
   token: string
   device_id?: string
   install_id?: string
+  /** 官方客户端 Cookie 罐（伪装用） */
+  cookies?: Record<string, string>
+  /** 官方客户端 UA（伪装用） */
+  userAgent?: string
+  /** 官方客户端版本（伪装用） */
+  appVersion?: string
+}
+
+// ── 会话 id 复用 + 请求间隔 ──────────────────────────────────────
+//
+// 官方客户端整个会话复用一个 `ses_…`，我们之前每条请求都新造一个——
+// 「一次性会话只调一次模型就消失」本身就是自动化特征的强指纹。
+// 这里按 runId 之外的时间窗口粘住同一个会话 id，并给连续请求加最小间隔，
+// 避免 agent 循环的机械连发。
+
+/** 会话 id 的粘滞窗口：窗口内的请求复用同一个 session id。 */
+const SESSION_STICKY_MS = 30 * 60_000
+let stickySession: { id: string; at: number } | undefined
+
+/** 取当前应使用的 session id（粘滞窗口内复用）。 */
+function currentSessionId(): string {
+  const now = Date.now()
+  if (stickySession === undefined || now - stickySession.at > SESSION_STICKY_MS) {
+    stickySession = { id: trackingId('ses'), at: now }
+  } else {
+    stickySession.at = now
+  }
+  return stickySession.id
+}
+
+/** 连续请求之间的最小间隔（ms）。官方客户端是人类节奏，不是毫秒级连发。 */
+const MIN_REQUEST_GAP_MS = 800
+let lastRequestAt = 0
+
+/** 等到距离上一次请求至少 MIN_REQUEST_GAP_MS。 */
+export async function respectRequestGap(): Promise<void> {
+  const wait = lastRequestAt + MIN_REQUEST_GAP_MS - Date.now()
+  if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait))
+  lastRequestAt = Date.now()
+}
+
+/** 把 cookie 罐拼成 Cookie 头值。 */
+function cookieHeaderValue(cookies: Record<string, string> | undefined): string | undefined {
+  if (cookies === undefined) return undefined
+  const pairs = Object.entries(cookies).filter(([, v]) => typeof v === 'string' && v !== '')
+  return pairs.length === 0 ? undefined : pairs.map(([k, v]) => `${k}=${v}`).join('; ')
 }
 
 /**
@@ -138,14 +184,15 @@ export function buildInferHeaders(args: {
   const nonce = randomUUID()
   const signature = computeSignature({ token, installId, tsSec, nonce, body, method: args.method, signPath: args.signPath })
 
-  const sessionId = trackingId('ses')
+  // 会话 id 粘滞复用（不再每条请求新造）
+  const sessionId = currentSessionId()
   const headers: Record<string, string> = {
     'accept': 'text/event-stream',
     'authorization': `Bearer ${CHANNEL_API_KEY}`,
     'cache-control': 'no-cache',
     'content-type': 'application/json',
-    'user-agent': USER_AGENT,
-    'x-app-version': APP_VERSION,
+    'user-agent': credential.userAgent ?? USER_AGENT,
+    'x-app-version': credential.appVersion ?? APP_VERSION,
     'x-message-id': trackingId('msg'),
     'x-request-id': uuidv7(),
     'x-route-target': ROUTE_TARGET,
@@ -162,6 +209,9 @@ export function buildInferHeaders(args: {
   }
   if (credential.device_id !== undefined) headers['x-superagent-device-id'] = credential.device_id
   if (installId !== '') headers['x-superagent-install-id'] = installId
+  // 官方客户端 Cookie 罐（之前一个都不带，是最简单的二值特征）
+  const cookie = cookieHeaderValue(credential.cookies)
+  if (cookie !== undefined) headers['cookie'] = cookie
   const proxyAuth = proxyAuthorizationValue()
   if (proxyAuth !== undefined) headers['proxy-authorization'] = proxyAuth
   return headers

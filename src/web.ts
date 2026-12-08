@@ -87,6 +87,68 @@ export function extractToken(pasted: string): string | undefined {
   return header.exec(pasted)?.[1] ?? cookie.exec(pasted)?.[1] ?? new RegExp(`^${shape}$`).exec(pasted.trim())?.[1]
 }
 
+/** 从粘贴内容解析出的伪装材料。 */
+export interface ExtractedTraffic {
+  cookies?: Record<string, string>
+  deviceId?: string
+  installId?: string
+  userAgent?: string
+  appVersion?: string
+}
+
+/** 解析 cookie 字符串为键值对。 */
+function parseCookies(raw: string): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const part of raw.split(';')) {
+    const item = part.trim()
+    if (item === '') continue
+    const eq = item.indexOf('=')
+    if (eq <= 0) continue
+    out[item.slice(0, eq).trim()] = item.slice(eq + 1).trim()
+  }
+  return out
+}
+
+/** 从任意头部形态里取某个 header 的值（`-H 'name: value'`）。 */
+function headerValue(pasted: string, name: string): string | undefined {
+  const re = new RegExp(`(?:-H|--header)\\s+["']${name}\\s*:\\s*([^"']*)["']`, 'i')
+  const m = re.exec(pasted)
+  const v = m?.[1]?.trim()
+  return v === undefined || v === '' ? undefined : v
+}
+
+/**
+ * 从粘贴的整条 cURL 里解析「伪装成官方客户端」所需的全部材料。
+ *
+ * 官方客户端每个请求都带一整罐 cookie 与固定 UA/版本号；只带 token 裸调是
+ * 最简单可识别的自动化特征。这里尽可能把可复制的真实值捞出来。
+ */
+export function extractTraffic(pasted: string): ExtractedTraffic {
+  const out: ExtractedTraffic = {}
+
+  // 1) cookie：-b '…' / --cookie '…'；也兼容直接粘贴的 cookie 串
+  const cookieMatch = /(?:-b|--cookie)\s+["']([^"']+)["']/i.exec(pasted)
+  const cookieRaw =
+    cookieMatch?.[1] ?? (pasted.includes('curl ') ? undefined : /;\s*[A-Za-z0-9_-]+=/.test(pasted) ? pasted : undefined)
+  if (cookieRaw !== undefined) {
+    const cookies = parseCookies(cookieRaw)
+    if (Object.keys(cookies).length > 0) out.cookies = cookies
+  }
+
+  // 2) 真实设备 id / 安装 id（官方客户端确实会带这两个头）
+  out.deviceId = headerValue(pasted, 'x-superagent-device-id')
+  out.installId = headerValue(pasted, 'x-superagent-install-id')
+
+  // 3) UA 与版本号
+  out.userAgent = headerValue(pasted, 'user-agent')
+  out.appVersion = headerValue(pasted, 'x-app-version')
+
+  for (const key of Object.keys(out) as (keyof ExtractedTraffic)[]) {
+    if (out[key] === undefined) delete out[key]
+  }
+  return out
+}
+
 export interface TeleAgentWebOptions {
   store: TeleAgentAuthStore
   /** 模型禁用清单读写（写进插件自己的文件） */
@@ -196,14 +258,18 @@ export function registerTeleAgentRoutes(ctx: Context, options: TeleAgentWebOptio
         return
       }
 
-      // device_id / install_id：优先沿用 ids 文件，其次沿用旧登录态，都没有才新生成
-      // （换设备身份会提高风控命中率，退出登录也不应该换）
+      // device_id / install_id：优先用 cURL 里官方客户端的真实值（我们是伪装成
+      // 那个客户端），其次沿用 ids 文件/旧登录态，都没有才新生成。
+      const traffic = typeof body.token === 'string' ? extractTraffic(body.token) : {}
       const prev = await store.load()
       const savedIds = await loadClientIds()
       const candidate: TeleAgentCredential = {
         token,
-        device_id: savedIds?.device_id ?? prev?.device_id ?? crypto.randomUUID(),
-        install_id: savedIds?.install_id ?? prev?.install_id ?? crypto.randomUUID(),
+        device_id: traffic.deviceId ?? savedIds?.device_id ?? prev?.device_id ?? crypto.randomUUID(),
+        install_id: traffic.installId ?? savedIds?.install_id ?? prev?.install_id ?? crypto.randomUUID(),
+        ...(traffic.cookies === undefined ? {} : { cookies: traffic.cookies }),
+        ...(traffic.userAgent === undefined ? {} : { userAgent: traffic.userAgent }),
+        ...(traffic.appVersion === undefined ? {} : { appVersion: traffic.appVersion }),
       }
       const info = await fetchUserInfo(candidate)
       if (info === undefined) {
@@ -223,8 +289,17 @@ export function registerTeleAgentRoutes(ctx: Context, options: TeleAgentWebOptio
         ...(info.phone === undefined ? {} : { phone: info.phone }),
         ...(expiresAt === undefined ? {} : { expiresAt }),
       })
-      logger?.info(`dsh-teleagent-connect: 登录成功 ${info.accountName}（${info.accountId}）`)
-      sendJson(res, 200, { ok: true, account: info.accountName, ...(expiresAt === undefined ? {} : { expiresAt }) })
+      const cookieCount = Object.keys(candidate.cookies ?? {}).length
+      logger?.info(
+        `dsh-teleagent-connect: 登录成功 ${info.accountName}（${info.accountId}）；` +
+          `已伪装 ${cookieCount} 个 cookie${traffic.deviceId === undefined ? '，设备 id 为自造' : '，设备 id 取自官方客户端'}`,
+      )
+      sendJson(res, 200, {
+        ok: true,
+        account: info.accountName,
+        ...(expiresAt === undefined ? {} : { expiresAt }),
+        disguised: { cookies: cookieCount, realDeviceId: traffic.deviceId !== undefined },
+      })
     })
 
     const disposeLogout = register(TELEAGENT_LOGOUT_PATH, 'POST', async (_req, res) => {

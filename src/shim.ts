@@ -32,7 +32,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { once } from 'node:events'
-import { buildInferHeaders, INFER_UPSTREAM_URL as INFER_URL, type SignCredential } from './sign.ts'
+import { buildInferHeaders, INFER_UPSTREAM_URL as INFER_URL, respectRequestGap, type SignCredential } from './sign.ts'
 import { REQUEST_TIMEOUT_MS, VISION_BRIDGE_MODEL, VISION_BRIDGE_PROMPT } from './constants.ts'
 
 export interface ShimLogger {
@@ -288,6 +288,8 @@ async function bridgeVision(
     res.once('close', onClose)
     const rawBody = (await readBody(req)).toString('utf8')
     const body = await bridgeVision(rawBody, credential, abort.signal, logger)
+    // 请求间最小间隔：官方客户端是人类节奏，agent 循环的毫秒级连发是强自动化特征
+    await respectRequestGap()
     const headers = buildInferHeaders({ credential, body })
 
     let timer: ReturnType<typeof setTimeout> | undefined
