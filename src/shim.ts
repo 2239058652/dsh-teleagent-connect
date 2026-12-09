@@ -44,6 +44,16 @@ export interface ShimLogger {
 export interface ShimOptions {
   /** 取当前登录凭据；没登录返回 undefined */
   credentials: () => Promise<SignCredential | undefined>
+  /**
+   * 确保指纹代理已就绪（可选）。
+   *
+   * 代理是**懒加载**的：DSH 启动时并不拉起 exe，真正要出网时才在这里拉。所以
+   * 两处 `fetch(inferUpstreamUrl(), …)`（视觉桥 + 主请求）之前都必须先 `await` 它，
+   * 否则第一个请求会打到一个还没起来的端口上。
+   *
+   * 不传则行为与懒加载之前完全一致（代理由 `TELEAGENT_PROXY_URL` 或启动期决定）。
+   */
+  ensureProxy?: () => Promise<void>
   logger?: ShimLogger
 }
 
@@ -93,10 +103,45 @@ function safeEqual(a: string, b: string): boolean {
 }
 
 export function createTeleAgentShim(options: ShimOptions): TeleAgentShim {
-  const { credentials, logger } = options
+  const { credentials, ensureProxy, logger } = options
   const token = randomBytes(32).toString('hex')
   let server: Server | undefined
   let port = 0
+
+  /**
+   * 懒加载代理失败时的统一回应。
+   *
+   * ⚠ 绝不能在这之后「直接发往上游」：代理没起来时直连会让 TLS 指纹裸露，而那
+   *   正是这个插件存在的理由。宁可让请求失败并说清原因。
+   */
+  const sendProxyUnavailable = (res: ServerResponse, error: unknown): void => {
+    const message = String((error as Error | undefined)?.message ?? error)
+    sendJson(res, 503, {
+      error: {
+        type: 'upstream_unreachable',
+        code: 'proxy_unavailable',
+        message: `指纹代理未能启动，本次请求未发出（避免 TLS 指纹裸露）：${message}`,
+      },
+    })
+  }
+
+  /**
+   * 等指纹代理就绪；失败返回 false（调用方负责回错并终止请求）。
+   *
+   * 成功路径必须**在**任何 `fetch(inferUpstreamUrl(), …)` 之前，否则第一个请求
+   * 会打到一个还没监听端口的地址上。
+   */
+  const awaitProxy = async (res: ServerResponse): Promise<boolean> => {
+    if (ensureProxy === undefined) return true
+    try {
+      await ensureProxy()
+      return true
+    } catch (error) {
+      logger?.error('dsh-teleagent-connect: 指纹代理懒加载失败', error)
+      if (!res.destroyed && !res.headersSent) sendProxyUnavailable(res, error)
+      return false
+    }
+  }
 
   const ready = new Promise<void>((resolve, reject) => {
     const active = createServer((req, res) => {
@@ -162,6 +207,7 @@ async function describeImage(
   dataUrl: string,
   credential: SignCredential,
   signal: AbortSignal,
+  ensureProxy: (() => Promise<void>) | undefined,
   logger?: ShimLogger,
 ): Promise<string | undefined> {
   const key = createHash('sha256').update(dataUrl).digest('hex')
@@ -180,6 +226,19 @@ async function describeImage(
     stream: true,
   })
   try {
+    // 懒加载：视觉桥也是一次真实上游请求，代理没就绪就发不出去。
+    // `handle` 已经把这条请求拉起来过（它在 `bridgeVision` 之前 await 了），走到这里
+    // 通常是 `ensure()` 的零开销短路；独立兜一次是因为本函数是单独的出网点 —— 将来
+    // 若被别处调用，不能指望调用方已经拉过代理。
+    // 失败只返回 undefined（调用方注入占位文本），**绝不**绕过代理直连。
+    if (ensureProxy !== undefined) {
+      try {
+        await ensureProxy()
+      } catch (err) {
+        logger?.warn('dsh-teleagent-connect: 视觉桥等代理就绪失败，本次跳过看图', err)
+        return undefined
+      }
+    }
     // 节奏控制：桥调用也是一次真实上游请求，同样受最小间隔约束
     await respectRequestGap()
     // 看图调用没有主请求那层空闲超时保护，单独给 90s 上限：
@@ -224,6 +283,7 @@ async function bridgeVision(
   raw: string,
   credential: SignCredential,
   signal: AbortSignal,
+  ensureProxy: (() => Promise<void>) | undefined,
   logger?: ShimLogger,
 ): Promise<string> {
   let json: { model?: unknown; messages?: unknown }
@@ -240,7 +300,7 @@ async function bridgeVision(
     for (let i = 0; i < message.content.length; i++) {
       const part = message.content[i] as { type?: unknown; image_url?: { url?: unknown } }
       if (part?.type !== 'image_url' || typeof part.image_url?.url !== 'string' || part.image_url.url === '') continue
-      const description = await describeImage(part.image_url.url, credential, signal, logger)
+      const description = await describeImage(part.image_url.url, credential, signal, ensureProxy, logger)
       message.content[i] = {
         type: 'text',
         text: description === undefined
@@ -285,13 +345,18 @@ async function bridgeVision(
     // ⚠ 签名覆盖请求体原字节：先读全量 body，再签同一个字符串。
     // 带图请求先过视觉桥（flash 看图 → 文字描述替换），签名签的是桥改写后的字节。
     if (res.destroyed) return
+    // 懒加载：这里就是「真正要用 TeleAgent 模型」的时刻。视觉桥内部那次
+    // `fetch(inferUpstreamUrl(), …)` 也在这之后，所以它同样等到了代理就绪。
+    if (!(await awaitProxy(res))) return
+    // 等代理的这段时间客户端可能已经断开了，别再往下走
+    if (res.destroyed) return
     const abort = new AbortController()
     const onClose = (): void => abort.abort()
     res.once('close', onClose)
     const rawBody = (await readBody(req)).toString('utf8')
     // 视觉桥会先打一次上游（flash 看图），它内部已做节奏控制；
     // 主请求的节奏控制放在 fetch 之前（见下方 respectRequestGap）。
-    const body = await bridgeVision(rawBody, credential, abort.signal, logger)
+    const body = await bridgeVision(rawBody, credential, abort.signal, ensureProxy, logger)
     await respectRequestGap()
     const headers = buildInferHeaders({ credential, body })
 

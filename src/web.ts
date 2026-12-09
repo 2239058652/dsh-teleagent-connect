@@ -15,6 +15,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-host-webserver'
+import type { ProxyState } from './proxy-manager.ts'
 import { tokenExpiresAtMs, loadClientIds, saveClientIds, type TeleAgentAuthStore, type TeleAgentCredential } from './auth.ts'
 import { fetchCheckinStatus, fetchBalance, fetchTodayUsage, fetchUserInfo, claimDailyCheckin, type Balance, type TodayUsage } from './upstream.ts'
 import { allModels, modelView } from './catalog.ts'
@@ -25,6 +26,8 @@ export const TELEAGENT_LOGIN_PATH = '/api/teleagent/login'
 export const TELEAGENT_LOGOUT_PATH = '/api/teleagent/logout'
 export const TELEAGENT_WALLET_PATH = '/api/teleagent/wallet'
 export const TELEAGENT_CLAIM_PATH = '/api/teleagent/claim'
+/** 手动拉起指纹代理：代理是懒加载的，这是它的手动入口（与首次请求同一个 `ensure()`）。 */
+export const TELEAGENT_PROXY_START_PATH = '/api/teleagent/proxy/start'
 
 const BODY_LIMIT = 1024 * 1024
 
@@ -156,11 +159,26 @@ export interface TeleAgentWebOptions {
     blockedIds: () => readonly string[]
     setBlocked: (ids: string[]) => Promise<void>
   }
+  /**
+   * 指纹代理的实时状态（可选：不传就不在 /status 里带 proxy 字段）。
+   *
+   * 之所以是函数而不是快照对象：代理进程可能在运行几小时后崩掉，插件会静默
+   * 降级直连，用户从任何地方都看不出来。只有每次请求现探，卡片才可能显示真相。
+   */
+  proxyState?: () => Promise<ProxyState>
+  /**
+   * 手动拉起指纹代理（可选：不传就不提供该路由）。
+   *
+   * 代理是懒加载的 —— 首次调用模型时才 spawn。卡片上的「立即拉起」按钮走这里，
+   * 与 shim 内部用的是同一个 `ensure()`，所以并发点两下也只会 spawn 一次。
+   * 失败时它抛错，错误信息原样给用户看（不吞、不降级）。
+   */
+  startProxy?: () => Promise<void>
   logger?: { info(...a: unknown[]): void; warn(...a: unknown[]): void; error(...a: unknown[]): void }
 }
 
 export function registerTeleAgentRoutes(ctx: Context, options: TeleAgentWebOptions): void {
-  const { store, settings, logger } = options
+  const { store, settings, proxyState, startProxy, logger } = options
 
   // 借用 DSH 的浏览器会话、Host 与 Origin 校验；服务缺失时拒绝请求。
   type Handler = (req: IncomingMessage, res: ServerResponse) => void | Promise<void>
@@ -210,8 +228,24 @@ export function registerTeleAgentRoutes(ctx: Context, options: TeleAgentWebOptio
         await refreshWalletCache(credential).catch(() => {})
       }
       const cached = credential === undefined ? undefined : walletCache
+      // 代理状态现探（进程可能已崩，降级直连是静默的）；探测本身失败不能让
+      // 整个 /status 挂掉 —— 卡片连登录态都读不到比看不到代理更糟。
+      // 用 Promise.resolve().then 而不是 `proxyState().catch()`：后者只兜异步
+      // 拒绝，实现若同步 throw，异常会在拿到 promise 之前就冒出去，handler 于是
+      // 一个字节都没写（真实 webserver 会兜成 400 空体）。
+      const proxy = proxyState === undefined
+        ? undefined
+        : await Promise.resolve()
+            .then(() => proxyState())
+            .catch(
+              (error: unknown): ProxyState => {
+                logger?.warn('dsh-teleagent-connect: 代理状态探测失败', error)
+                return { available: false, baseUrl: '', detail: '代理状态探测失败' }
+              },
+            )
       sendJson(res, 200, {
         signedIn: credential !== undefined,
+        ...(proxy === undefined ? {} : { proxy }),
         ...(credential === undefined
           ? {}
           : {
@@ -380,6 +414,23 @@ export function registerTeleAgentRoutes(ctx: Context, options: TeleAgentWebOptio
       }
     })
 
+    // 手动拉起指纹代理（卡片上的「立即拉起」）。
+    // 鉴权由上面的 `register()` 统一做（同源 + DSH 会话校验），与其他路由一致。
+    // 没传 startProxy 时不注册该路由：404 比一个假的 200 更诚实。
+    const disposeProxyStart = startProxy === undefined
+      ? (): void => {}
+      : register(TELEAGENT_PROXY_START_PATH, 'POST', async (_req, res) => {
+          try {
+            // 等它自己就绪再回：前端拿到 200 后紧接着轮询 /status 就能看到「运行中」，
+            // 不用自己再猜等多久（拉起最多 10 秒）。
+            await startProxy()
+            sendJson(res, 200, { ok: true })
+          } catch (err) {
+            logger?.warn('dsh-teleagent-connect: 手动拉起指纹代理失败', err)
+            sendJson(res, 503, { ok: false, error: String((err as Error)?.message ?? err) })
+          }
+        })
+
     return () => {
       disposeStatus()
       disposeLogin()
@@ -387,6 +438,7 @@ export function registerTeleAgentRoutes(ctx: Context, options: TeleAgentWebOptio
       disposeWallet()
       disposeClaim()
       disposeOptions()
+      disposeProxyStart()
     }
   }, 'dsh-teleagent-connect: web routes')
 }

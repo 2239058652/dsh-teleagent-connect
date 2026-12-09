@@ -91,16 +91,25 @@ export function apply(ctx: Context, _config: Record<string, never> = {}): void {
   void (async () => {
     let teleagent: TeleAgentAdapter | undefined
 
-    // ── 指纹代理：自动发现 exe、拉起、注入地址、退出时清理 ──────────
+    // ── 指纹代理：启动期只做无副作用的准备，真正拉起推迟到首次请求 ──────
+    // `startManagedProxy` 已经不再 spawn exe（它常驻占 165 MB，多数时候用不到）。
+    // 它只在两种「启动期就已就绪」的情况下返回 available=true：
+    //   1. 端口上已有代理在监听（复用别人的，不 spawn、也不归我们清理）；
+    //   2. 没有自带 exe 但 TELEAGENT_PROXY_URL 指向的外部代理此刻可达。
+    // 这两种要立刻注入地址；懒加载那条路由 `ensure()` 成功时自己注入。
     const proxy = await startManagedProxy(ctx.logger)
-    if (proxy.available) {
-      setProxyBaseUrl(proxy.baseUrl)
-      ctx.effect(() => () => {
-        void proxy.stop().catch(() => {})
-      })
-    }
+    if (proxy.available) setProxyBaseUrl(proxy.baseUrl)
+    // stop 无条件挂上：从未拉起时它是 no-op，只杀插件自己拉起的子进程
+    ctx.effect(() => () => {
+      void proxy.stop().catch(() => {})
+    })
 
-    const shim = createTeleAgentShim({ credentials, logger: ctx.logger })
+    const shim = createTeleAgentShim({
+      credentials,
+      logger: ctx.logger,
+      // 懒加载入口：shim 的两处出网（视觉桥 + 主请求）都会先等它
+      ensureProxy: () => proxy.ensure(),
+    })
     ctx.effect(() => () => {
       void shim.close().catch(() => {})
     })
@@ -166,8 +175,17 @@ export function apply(ctx: Context, _config: Record<string, never> = {}): void {
     })
 
     // ── 同源路由（设置卡片）──────────────────────────────────────
+    // 传入 probe 而不是快照：代理是按需拉起的，状态会随「是否已用模型 / 是否崩过」
+    // 变化，用启动快照卡片会一直停在初始值上看不出真相。
     ctx.inject(['webServer'], (webCtx) => {
-      registerTeleAgentRoutes(webCtx, { store, settings, logger: webCtx.logger })
+      registerTeleAgentRoutes(webCtx, {
+        store,
+        settings,
+        logger: webCtx.logger,
+        proxyState: () => proxy.probe(),
+        // 卡片上的「立即拉起」：懒加载的唯一手动入口
+        startProxy: () => proxy.ensure(),
+      })
     })
 
     ctx.logger.info(

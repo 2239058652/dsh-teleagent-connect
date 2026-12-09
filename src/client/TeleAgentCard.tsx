@@ -20,6 +20,18 @@ interface ModelInfo {
   disabled: boolean
 }
 
+interface ProxyStateInfo {
+  available: boolean
+  baseUrl: string
+  detail: string
+  /** 服务端给出的针对性补救建议；缺失时退回通用提示 */
+  hint?: string
+  /** 可以手动拉起（懒加载还没启动，或上次拉起失败）→ 显示「立即拉起」按钮 */
+  starter?: boolean
+  /** 未就绪属于懒加载的预期状态（尚未使用过 TeleAgent 模型），用中性色而不是错误色 */
+  lazy?: boolean
+}
+
 interface StatusResponse {
   signedIn: boolean
   accountId?: string
@@ -29,6 +41,7 @@ interface StatusResponse {
   deviceId?: string
   installId?: string
   expiresAt?: number
+  proxy?: ProxyStateInfo
   models: ModelInfo[]
 }
 
@@ -314,8 +327,34 @@ export function TeleAgentCard(): React.JSX.Element {
     [status, refreshStatus],
   )
 
+  /**
+   * 手动拉起指纹代理。
+   *
+   * 代理是懒加载的：不点这个按钮，首次调用 TeleAgent 模型时也会自动拉起。
+   * 走完 POST 之后再刷新状态，卡片就从「未启动」变成「运行中」。
+   */
+  const startProxy = useCallback(async () => {
+    setBusy(true)
+    setMessage(null)
+    try {
+      const res = await fetch('/api/teleagent/proxy/start', { method: 'POST' })
+      await requireOk(res, '拉起指纹代理失败')
+      setMessage({ type: 'ok', text: '指纹代理已拉起。' })
+      await refreshStatus()
+    } catch (error) {
+      setMessage({ type: 'err', text: error instanceof Error ? error.message : String(error) })
+      // 失败也要刷新：状态可能已变成「启动失败」，让用户看到真实原因
+      await refreshStatus()
+    } finally {
+      setBusy(false)
+    }
+  }, [refreshStatus])
+
   const signedIn = status?.signedIn === true
   const models = status?.models ?? []
+  // `!= null` 同时挡 undefined 和 null：老服务端不返回这个键，新服务端理论上
+  // 不会返回 null，但少一个判据就够让整个卡片渲染时抛 TypeError。
+  const proxy = status?.proxy ?? undefined
   const left = status?.expiresAt === undefined ? 0 : status.expiresAt - now
   const balanceInfo = wallet?.balance
   const balance = balanceInfo?.balance
@@ -330,6 +369,48 @@ export function TeleAgentCard(): React.JSX.Element {
           天翼星辰 · OpenAI 兼容直连 · 无服务端提示词注入
         </div>
       </div>
+
+      {/*
+        指纹代理状态：代理没生效时请求照样成功，只是 TLS/H2 指纹不再伪装 ——
+        不在卡片上明说，用户会一直以为自己没裸奔。所以这里必须显示。
+        detail 自己已经说清了对象和结论（「指纹代理运行中（…）」），前缀不要再写
+        「指纹代理：」，否则渲染成「指纹代理：指纹代理运行中（…）」。
+
+        颜色三态：可用 = 成功色；懒加载待命/启动中 = 中性色（这是设计如此，不是
+        故障，画成红色会让用户以为插件坏了）；真故障 = 错误色。
+      */}
+      {proxy !== undefined && (
+        <div style={{ fontSize: 12, color: proxy.available ? C.success : proxy.lazy === true ? C.labelSecondary : C.error }}>
+          <span>{proxy.available ? '✓ ' : proxy.lazy === true ? '· ' : '⚠ 未生效：'}{proxy.detail}</span>
+          {!proxy.available && (
+            <div style={{ color: C.labelSecondary, marginTop: 2 }}>
+              {/*
+                补救建议按原因区分：只有「没找到 exe」时放 exe 才是对的。
+                外部代理不可达时放 exe 会改变行为（exe 优先级更高），是错误建议，
+                所以服务端给了 hint 就用 hint。
+              */}
+              {proxy.hint ?? (
+                <>
+                  补救：把 <span style={MONO}>teleagent-tls-proxy.exe</span> 放到插件的{' '}
+                  <span style={MONO}>tls-proxy/bin/</span> 目录后重启 DSH。
+                </>
+              )}
+            </div>
+          )}
+          {/*
+            手动拉起入口：只在服务端说「可以拉」时出现。点一下就走与首次请求
+            相同的 `ensure()`，所以不用它也能自动拉起 —— 这个按钮是给「想现在就
+            起好，而不是等第一次调用模型」的人用的。
+          */}
+          {proxy.starter === true && (
+            <div style={{ marginTop: 6 }}>
+              <button type="button" style={buttonStyle(false)} disabled={busy} onClick={() => void startProxy()}>
+                立即拉起指纹代理
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       {message !== null && (
         <div

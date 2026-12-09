@@ -23,8 +23,30 @@ dsh / pi-ai (openai-completions)
 shim (127.0.0.1:随机端口)
    │  X-Token + X-Superagent-Signature（每次现签，body 原字节参与签名）
    ▼
+tls-proxy (127.0.0.1:45678，按需拉起)
+   │  重放 Chrome 的 TLS ClientHello / HTTP2 SETTINGS / 头序
+   ▼
 https://agent.teleai.com.cn/superCowork/sapi/api/v1/chat/completions
 ```
+
+## 指纹代理是**按需**拉起的
+
+`tls-proxy/bin/teleagent-tls-proxy.exe` 常驻约 160 MB，所以不在 DSH 启动时拉起：
+
+| 时机 | 行为 |
+|---|---|
+| DSH 启动 | **不启动**代理，零内存占用 |
+| 首次调用 TeleAgent 模型 | 自动拉起，等端口就绪后再发请求（约 300 ms） |
+| 之后的消息 | 直接复用，无额外延迟 |
+| 代理中途崩溃 | 下次调用自动重拉 |
+| 卡片上的「立即拉起」按钮 | 手动提前拉起 |
+| 启动时端口已被占用（如残留进程） | 直接复用该监听，**不**拉起新进程 |
+
+设置卡片会如实显示代理状态：未启动 / 启动中 / 运行中 / 已退出 / 启动失败。
+「已退出」与「启动失败」时请求会**明确报错**，不会静默直连 —— 静默直连会让
+TLS 指纹裸露，正是本插件要避免的事。
+
+⚠ 复用来的监听不是插件拉起的，DSH 退出时不会清理它。
 
 ## 模型
 

@@ -111,6 +111,26 @@ DSH → 明文 HTTP → tls-proxy(127.0.0.1:45678) → 按浏览器 profile 重�
 构建方式：GitHub Actions 云端编译（`.github/workflows/build-tls-proxy.yml`），本地零 Rust 安装。
 依赖 rama **main 分支**（0.4.0 稳定版没有 `ProfileEmulate*` API）。
 
+**生命周期（2026-12-09 改为按需拉起）**：exe 常驻约 160 MB WorkingSet（CPU 累计
+0.22 秒/小时，可忽略），所以不在 DSH 启动时拉起。改为首次调用 TeleAgent 模型时
+由 `ManagedProxy.ensure()` 拉起，卡片同时提供「立即拉起」按钮。
+
+`ensure()` 用 in-flight Promise 去重，并发请求只 spawn 一次。状态机分五态
+（未启动 / 启动中 / 运行中 / 已退出 / 启动失败），`/api/teleagent/status` 现探
+而非用启动快照。
+
+⚠ 两个实测坑：
+1. `ManagedProxy.baseUrl` 必须是 **getter** 而非普通字段 —— 结构在启动期就构造好，
+   写成字段会永远读到当时的空串，`ensure()` 成功后注入的地址读不回来。
+2. `stillReady()` 在「复用已有监听」（`child === undefined`）时不能无条件信任
+   `ready`：复用来的进程死掉后 `ready` 永远停在 true，`ensure()` 会静默 resolve、
+   一次 spawn 都不发，卡片却还在承诺「会自动拉起」。
+
+**没有回退直连**：`sign.ts` 的 `proxyBaseUrl` 一旦注入就没有代码路径清空它。
+代理崩掉后请求会持续发往死地址并全部失败 —— 卡片文案按这个事实写，不要改成
+「降级为直连」。代理就绪前（懒加载失败）请求会被直接拒绝（503
+`proxy_unavailable`），同样不静默直连，避免 TLS 指纹裸露。
+
 ---
 
 ## 六、已放弃的路径与原因
