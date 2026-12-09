@@ -133,6 +133,66 @@ DSH → 明文 HTTP → tls-proxy(127.0.0.1:45678) → 按浏览器 profile 重�
 
 ---
 
+## 五之二、图片：`vision-standard` 是官方专用视觉模型
+
+**这一节纠正了 2026-11-27 的旧结论。** 当时的记录是「网关只允许 `chat-flash`
+收图片内容块，其余档位 400/1210」——那是把「网关行为」当成了「视觉能力的全部」，
+漏掉了官方真正的用法。
+
+### 官方怎么做的（第三方内存 dump 证据）
+
+第三方 `liao96312/teleagent-proxy` 从内核进程内存 dump 出 `image_understanding`
+工具的真实请求：
+
+```
+POST /superCowork/sapi/api/v1/chat/completions
+X-Teleai-Run-Unit-Type: tool_call        ← 不是 agent_loop
+{"model":"vision-standard", ...}         ← 不是 chat-pro
+```
+
+原文实测：**只把 `run-unit-type` 改成 `tool_call`、而 `model` 仍用 `chat-pro`
+→ 模型回答「我看不到图片」**。两者必须成对出现才生效。
+
+即：官方客户端里发图问问题，走的是专用视觉模型，不是让聊天档兼职看图。
+
+### 本项目的实现与实测
+
+`shim.ts` 的视觉桥对**非原生档位**的带图请求：
+
+```
+image_url 块 ──► 调 vision-standard（Run-Unit-Type: tool_call）
+                ──► 「详尽转写」提示词 ──► 文字描述
+                ──► 原位替换 image_url 块 ──► 转发目标档位
+```
+
+**2026-12-09 实测有效**（旗舰档 `chat-flagship` + 一张带两处红色标注框的界面截图）：
+模型准确说出「侧边导航的『文件视图』菜单项（当前选中态）」和「回收站弹窗里的
+『个人回收站』选项卡」——这种粒度只有真看到图才可能答出。占位文本或未识别都只会
+回「我看不到图片」。
+
+### 哪些档位走桥
+
+| 档位 | 处理 | 理由 |
+|---|---|---|
+| `chat-flash` | **原生透传**，不桥 | 网关唯一原生放行 `image_url` 的聊天档；桥它反而多一次调用、把原图降级成文字 |
+| `chat-pro` | 走桥 | 智能路由会**随机**落到纯文本后端（实测 3 连发：1 次收图但模型看不见、2 次 400/1210）。失败代价不对称：错纳入 → 硬 400 打断会话；错排除 → 多一次调用但一定可用 |
+| `chat-flagship` | 走桥 | 直接 400/1210，无原生能力 |
+| 尝鲜档（xing4.1 / qwen4-max / kimi-k3.1-pro-a） | 走桥 | 网关入口是否放行未实测；底层原生有视觉，但保守转述保证可用 |
+
+名单在 `constants.ts` 的 `NATIVE_IMAGE_MODELS` 里，将来实测确认某档原生可用，
+加一行即可。
+
+### 已知限制
+
+- 图片**任一边 < 14 px** 不发上游（官方回 `Image dimensions are too small`），
+  直接降级为占位文本。PNG / JPEG（SOF0/1/2 + EXIF）/ WebP（VP8/VP8L/VP8X）
+  的头部由手写解析读出宽高；解不出的未知格式**保守放行**，不误拒。
+- `vision-standard` 的**计费倍率未知**（未测量）。
+- 它是否接受 `stream: true` 未知 —— 视觉桥对响应做了 SSE / 普通 JSON 双兼容。
+- 同一张图按 data URL 的 sha256 缓存（LRU 100，仅内存），历史重放不重复付费。
+
+---
+
 ## 六、已放弃的路径与原因
 
 | 路径 | 放弃原因 |
@@ -161,7 +221,7 @@ DSH → 明文 HTTP → tls-proxy(127.0.0.1:45678) → 按浏览器 profile 重�
 | 文件 | 价值 |
 |---|---|
 | `src/sign.ts` | v1 签名协议完整实现（含所有坑的注释） |
-| `src/shim.ts` | 视觉桥（纯文本模型看图）、请求节奏控制、错误分流 |
+| `src/shim.ts` | 视觉桥（经官方 `vision-standard` 转述，见 §五之二）、请求节奏控制、错误分流 |
 | `src/auth.ts` | 凭据存储 + 从 cURL 解析伪装材料 |
 | `src/upstream.ts` | user_info / 积分 / 签到 / 用量（v3 端点，实测校准） |
 | `tls-proxy/` | Rust + rama 的 TLS 指纹模拟代理（可复用于任何 Node→浏览器 场景） |
