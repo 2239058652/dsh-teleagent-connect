@@ -6,11 +6,15 @@
  * 无服务端提示词注入），所以这里**不做 SSE 转换**。shim 做四件事：
  *
  *   1. 校验 pi-ai 带来的共享密钥（loopback 上防别的进程乱用）；
- *   2. **视觉桥**：网关只允许 chat-flash 收图片内容块（其他档位 400 1210
+ *   2. **视觉桥**：官方 chat-* 档收图片内容块并不可靠（其他档位 400 1210
  *      「content.type 取值范围 ['text']」，chat-pro 还会随机路由到纯文本
- *      后端）。带图请求先由 chat-flash 看图产出文字描述，再把 `image_url`
- *      内容块原位替换成描述文本，发给原模型 —— 上游看到的永远是纯文本
- *      （见 `bridgeVision`）；
+ *      后端）。带图请求先由官方专用视觉模型 `vision-standard` 看图产出文字
+ *      描述（`run-unit-type: tool_call`，即官方 `image_understanding` 工具的
+ *      调用形态），再把 `image_url` 内容块原位替换成描述文本，发给原模型 ——
+ *      上游看到的永远是纯文本（见 `bridgeVision`）；
+ *
+ *      ⚠ 卡片尺寸下限：任一边 < 14px 的图不发上游（官方回
+ *      `Image dimensions are too small`），直接降级为占位文本；
  *   3. 对（可能被桥改写过的）请求体**原字节**算 v1 签名，组装 `X-*` 头
  *      （见 sign.ts）；
  *   4. 把上游 Response 原样交回去 —— 绝不读成功响应的流。
@@ -20,7 +24,7 @@
  *    │  Authorization: Bearer <本进程随机密钥>
  *    ▼
  * shim (127.0.0.1:随机端口)
- *    │  带图？→ 先调 chat-flash 转文字描述（按图片哈希缓存）
+ *    │  带图？→ 先调 vision-standard（tool_call）转文字描述（按图片哈希缓存）
  *    │  X-Token + X-Superagent-Signature（每次现签）+ 渠道 apiKey …
  *    ▼
  * https://agent.teleai.com.cn/superCowork/sapi/api/v1/chat/completions
@@ -33,7 +37,13 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { once } from 'node:events'
 import { buildInferHeaders, inferUpstreamUrl, respectRequestGap, type SignCredential } from './sign.ts'
-import { REQUEST_TIMEOUT_MS, VISION_BRIDGE_MODEL, VISION_BRIDGE_PROMPT } from './constants.ts'
+import {
+  NATIVE_IMAGE_MODELS,
+  REQUEST_TIMEOUT_MS,
+  VISION_BRIDGE_MODEL,
+  VISION_BRIDGE_PROMPT,
+  VISION_MIN_IMAGE_EDGE,
+} from './constants.ts'
 
 export interface ShimLogger {
   info(...args: unknown[]): void
@@ -173,15 +183,118 @@ export function createTeleAgentShim(options: ShimOptions): TeleAgentShim {
 
 /**
  * 同一张图在会话历史里会随每次请求重放——不缓存的话每轮都要重付一次
- * 极速调用 + 2~5 秒延迟。按 data URL 的 sha256 做键，LRU 上限 100 张
+ * 一次视觉模型调用 + 2~5 秒延迟。按 data URL 的 sha256 做键，LRU 上限 100 张
  * （内存缓存，重启后首次重付；描述不落盘——那是用户对话内容）。
  */
 const visionCache = new Map<string, string>()
 const VISION_CACHE_MAX = 100
 
-/** 从 SSE 响应里拼出完整回答（flash 看图调用是一次性消耗，读完即弃）。 */
+/**
+ * 从 data URL 里取图片像素宽高 —— 手写最小头解析，支持 PNG / JPEG / WebP。
+ *
+ * 用途只是「任一边 < 14px 就别发」（官方视觉模型会回
+ * `Image dimensions are too small`），所以只解开头一段、不引入解码库。
+ * 拿不到（未知格式、非 base64、头被截断）时返回 undefined —— 调用方**保守放行**。
+ */
+function imageDimensions(dataUrl: string): { width: number; height: number } | undefined {
+  const comma = dataUrl.indexOf(',')
+  if (comma < 0) return undefined
+  if (!/;base64$/i.test(dataUrl.slice(0, comma))) return undefined
+  // 只解前 512KB base64（≈384KB 二进制）：三种格式的尺寸都在文件头附近，
+  // 这个量也够越过 JPEG 里常见的整块 EXIF（含内嵌缩略图）。
+  const slice = dataUrl.slice(comma + 1, comma + 1 + 512 * 1024)
+  const buf = Buffer.from(slice, 'base64')
+  return pngDimensions(buf) ?? jpegDimensions(buf) ?? webpDimensions(buf)
+}
+
+/** PNG：签名 + IHDR（宽高为大端 uint32）。 */
+function pngDimensions(b: Buffer): { width: number; height: number } | undefined {
+  if (b.length < 24) return undefined
+  if (b[0] !== 0x89 || b[1] !== 0x50 || b[2] !== 0x4e || b[3] !== 0x47) return undefined
+  // 'IHDR' 必须紧跟在 8 字节签名 + 4 字节长度之后
+  if (b.toString('ascii', 12, 16) !== 'IHDR') return undefined
+  return { width: b.readUInt32BE(16), height: b.readUInt32BE(20) }
+}
+
+/** JPEG：扫描段标记，取第一个 SOF（C0–CF 除 C4/C8/CC）里的高宽。 */
+function jpegDimensions(b: Buffer): { width: number; height: number } | undefined {
+  if (b.length < 4 || b[0] !== 0xff || b[1] !== 0xd8) return undefined
+  let i = 2
+  while (i + 1 < b.length) {
+    if (b[i] !== 0xff) {
+      i += 1 // 段间填充/垃圾字节
+      continue
+    }
+    const marker = b[i + 1]
+    if (marker === 0xff) {
+      i += 1 // 标记前的填充 0xFF
+      continue
+    }
+    // 无长度字段的标记：SOI / TEM / RSTn
+    if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+      i += 2
+      continue
+    }
+    // EOI 或 SOS：走到这里说明压缩数据前没见到 SOF，拿不到尺寸
+    if (marker === 0xd9 || marker === 0xda) return undefined
+    if (i + 4 > b.length) return undefined
+    const len = b.readUInt16BE(i + 2)
+    const isSof = marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc
+    if (isSof) {
+      if (i + 9 > b.length) return undefined
+      // SOF 段：+2 长度，+4 精度，+5 高（2 字节），+7 宽（2 字节）
+      return { height: b.readUInt16BE(i + 5), width: b.readUInt16BE(i + 7) }
+    }
+    if (len < 2) return undefined
+    i += 2 + len
+  }
+  return undefined
+}
+
+/** WebP：RIFF 容器里第一个块是 VP8X（扩展）/ VP8L（无损）/ VP8（有损）。 */
+function webpDimensions(b: Buffer): { width: number; height: number } | undefined {
+  if (b.length < 30) return undefined
+  if (b.toString('ascii', 0, 4) !== 'RIFF' || b.toString('ascii', 8, 12) !== 'WEBP') return undefined
+  const fourcc = b.toString('ascii', 12, 16)
+  const p = 20 // 跳过 fourcc + chunk size
+  if (fourcc === 'VP8X') {
+    // flags(1) + reserved(3) + canvasWidth-1(3 LE) + canvasHeight-1(3 LE)
+    return { width: b.readUIntLE(p + 4, 3) + 1, height: b.readUIntLE(p + 7, 3) + 1 }
+  }
+  if (fourcc === 'VP8L') {
+    if (b[p] !== 0x2f) return undefined
+    const bits = b.readUInt32LE(p + 1) // 14 bit 宽-1 + 14 bit 高-1
+    return { width: (bits & 0x3fff) + 1, height: ((bits >>> 14) & 0x3fff) + 1 }
+  }
+  if (fourcc === 'VP8 ') {
+    // frame tag(3) + 同步码 9D 01 2A + 宽(2 LE, 14 bit) + 高(2 LE, 14 bit)
+    if (b[p + 3] !== 0x9d || b[p + 4] !== 0x01 || b[p + 5] !== 0x2a) return undefined
+    return { width: b.readUInt16LE(p + 6) & 0x3fff, height: b.readUInt16LE(p + 8) & 0x3fff }
+  }
+  return undefined
+}
+
+/**
+ * 从视觉桥响应里拼出完整回答（一次性的工具调用，读完即弃）。
+ *
+ * 官方 `vision-standard` 是否接受 `stream: true` 未知，所以两种都兼容：
+ * `text/event-stream` 按 SSE 帧拼 `delta.content`；普通 JSON 直接取
+ * `choices[0].message.content`。判据是响应头而不是内容嗅探。
+ */
 async function consumeSSEText(res: Response): Promise<string> {
+  const contentType = res.headers.get('content-type') ?? ''
   const text = await res.text().catch(() => '')
+  if (!/text\/event-stream/i.test(contentType)) {
+    // 非流式响应：整包 JSON。上游也可能不声明 content-type，所以按「像不像 SSE」兜底。
+    if (!/^\s*(?:data:|event:)/.test(text)) {
+      try {
+        const message = (JSON.parse(text) as { choices?: { message?: { content?: unknown } }[] }).choices?.[0]?.message
+        if (typeof message?.content === 'string') return message.content
+      } catch {
+        /* 落到下面的 SSE 解析 */
+      }
+    }
+  }
   let out = ''
   for (const line of text.split('\n')) {
     const trimmed = line.trim()
@@ -199,9 +312,13 @@ async function consumeSSEText(res: Response): Promise<string> {
 }
 
 /**
- * 让 chat-flash 看一张图并返回文字描述；失败返回 undefined（调用方注入占位文本）。
+ * 让官方专用视觉模型（`VISION_BRIDGE_MODEL`）看一张图并返回文字描述；
+ * 失败返回 undefined（调用方注入占位文本）。
  *
- * ⚠ 描述调用本身也是一次带签名的上游推理（flash 档计费）。缓存命中时零成本。
+ * ⚠ 描述调用本身也是一次带签名的上游推理（`vision-standard` 计费倍率未知）。
+ *   缓存命中时零成本。
+ * ⚠ 必须同时发 `tool_call` 的 run-unit-type：第三方 dump 官方内核实测，只改
+ *   run-unit-type 或只换模型都不生效，两者成对才被当作 `image_understanding`。
  */
 async function describeImage(
   dataUrl: string,
@@ -213,6 +330,18 @@ async function describeImage(
   const key = createHash('sha256').update(dataUrl).digest('hex')
   const cached = visionCache.get(key)
   if (cached !== undefined) return cached
+
+  const size = imageDimensions(dataUrl)
+  if (size === undefined) {
+    // 保守放行：解不出尺寸（未知格式/非 base64）不阻止请求，只留日志
+    logger?.info('dsh-teleagent-connect: 视觉桥未能解析图片尺寸，放行本次看图请求')
+  } else if (size.width < VISION_MIN_IMAGE_EDGE || size.height < VISION_MIN_IMAGE_EDGE) {
+    logger?.warn(
+      `dsh-teleagent-connect: 视觉桥跳过看图：图片 ${size.width}×${size.height} 任一边小于 `
+      + `${VISION_MIN_IMAGE_EDGE}px（上游会回 Image dimensions are too small），本次直接降级为占位文本`,
+    )
+    return undefined
+  }
 
   const body = JSON.stringify({
     model: VISION_BRIDGE_MODEL,
@@ -242,15 +371,15 @@ async function describeImage(
     // 节奏控制：桥调用也是一次真实上游请求，同样受最小间隔约束
     await respectRequestGap()
     // 看图调用没有主请求那层空闲超时保护，单独给 90s 上限：
-    // flash 挂起（连接开着不出数据）时不能把整个请求无限期卡住。
+    // 视觉模型挂起（连接开着不出数据）时不能把整个请求无限期卡住。
     const res = await fetch(inferUpstreamUrl(), {
       method: 'POST',
-      headers: buildInferHeaders({ credential, body }),
+      headers: buildInferHeaders({ credential, body, runUnitType: 'tool_call' }),
       body,
       signal: AbortSignal.any([signal, AbortSignal.timeout(90_000)]),
     })
     if (!res.ok) {
-      logger?.warn(`dsh-teleagent-connect: 视觉桥看图失败（HTTP ${res.status}）`)
+      logger?.warn(`dsh-teleagent-connect: 视觉桥看图失败（HTTP ${res.status}，model=${VISION_BRIDGE_MODEL}）`)
       return undefined
     }
     const description = (await consumeSSEText(res)).trim()
@@ -275,9 +404,9 @@ async function describeImage(
 /**
  * 视觉桥入口：把请求体里所有图片内容块替换成文字描述。
  *
- * 只对**非桥模型**生效（flash 本身 passthrough，防止自我套娃）；解析失败或
- * 没有图片时原样返回（保持「不必要不重写」）。单图描述失败时注入占位文本
- * —— 会话继续，而不是 400 炸掉。
+ * 命中视觉模型本身时 passthrough（防止自我套娃）；解析失败或没有图片时原样
+ * 返回（保持「不必要不重写」）。单图描述失败时注入占位文本 —— 会话继续，
+ * 而不是 400 炸掉。
  */
 async function bridgeVision(
   raw: string,
@@ -292,9 +421,15 @@ async function bridgeVision(
   } catch {
     return raw
   }
-  if (json.model === VISION_BRIDGE_MODEL || !Array.isArray(json.messages)) return raw
+  if (!Array.isArray(json.messages)) return raw
+  // 命中视觉模型本身时 passthrough（防止自我套娃）。
+  // 另外原生能吃图的档位（chat-flash）也不桥 —— 那档本来就能直接看，做桥属于倒退：
+  // 多一次上游调用，还把原图降级成文字。
+  if (json.model === VISION_BRIDGE_MODEL) return raw
+  if (typeof json.model === 'string' && NATIVE_IMAGE_MODELS.includes(json.model)) return raw
 
   let replaced = 0
+  let described = 0
   for (const message of json.messages as { content?: unknown }[]) {
     if (!Array.isArray(message.content)) continue
     for (let i = 0; i < message.content.length; i++) {
@@ -304,14 +439,18 @@ async function bridgeVision(
       message.content[i] = {
         type: 'text',
         text: description === undefined
-          ? '[用户发送了一张图片，但图片识别本次失败。请告诉用户：图片识别服务暂时不可用，可重试或切换到极速(chat-flash)模型。]'
+          ? '[用户发送了一张图片，但图片识别本次失败。请告诉用户：图片识别服务暂时不可用，可重试或换一个模型。]'
           : `[用户发送了一张图片。图片内容描述：\n${description}\n]`,
       }
       replaced += 1
+      if (description !== undefined) described += 1
     }
   }
   if (replaced === 0) return raw
-  logger?.info(`dsh-teleagent-connect: 视觉桥已转述 ${replaced} 张图片（经 ${VISION_BRIDGE_MODEL}）`)
+  // 区分「真转述」与「降级占位」：被尺寸检查挡下或看图失败的那几张不算转述
+  logger?.info(described > 0
+    ? `dsh-teleagent-connect: 视觉桥已转述 ${described}/${replaced} 张图片（经 ${VISION_BRIDGE_MODEL}）`
+    : `dsh-teleagent-connect: 视觉桥未转述任何图片（${replaced} 张全部降级为占位文本）`)
   return JSON.stringify(json)
 }
 
@@ -343,7 +482,7 @@ async function bridgeVision(
     }
 
     // ⚠ 签名覆盖请求体原字节：先读全量 body，再签同一个字符串。
-    // 带图请求先过视觉桥（flash 看图 → 文字描述替换），签名签的是桥改写后的字节。
+    // 带图请求先过视觉桥（vision-standard 看图 → 文字描述替换），签名签的是桥改写后的字节。
     if (res.destroyed) return
     // 懒加载：这里就是「真正要用 TeleAgent 模型」的时刻。视觉桥内部那次
     // `fetch(inferUpstreamUrl(), …)` 也在这之后，所以它同样等到了代理就绪。
@@ -354,7 +493,7 @@ async function bridgeVision(
     const onClose = (): void => abort.abort()
     res.once('close', onClose)
     const rawBody = (await readBody(req)).toString('utf8')
-    // 视觉桥会先打一次上游（flash 看图），它内部已做节奏控制；
+    // 视觉桥会先打一次上游（vision-standard 看图），它内部已做节奏控制；
     // 主请求的节奏控制放在 fetch 之前（见下方 respectRequestGap）。
     const body = await bridgeVision(rawBody, credential, abort.signal, ensureProxy, logger)
     await respectRequestGap()

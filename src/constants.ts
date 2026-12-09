@@ -55,14 +55,40 @@ export const USER_AGENT = 'super-agent/1.0'
 export const REQUEST_TIMEOUT_MS = 120_000
 
 /**
- * 视觉桥模型。
+ * 视觉桥模型 —— 官方客户端内置 `image_understanding` 工具用的专用视觉模型。
  *
- * 网关只允许 chat-flash 收图片内容块（2026-11-27 实测：chat-pro 随机路由到
- * 纯文本后端 400 1210、或收图但模型自述看不见；flagship 直接 1210）。
- * shim 把非 flash 模型的带图请求先交给 flash 产出文字描述再转发——这个常量
- * 就是「代读图片」的档位，桥本身永远不再套娃。
+ * 出处：第三方 teleagent-proxy（liao96312）dump 官方内核进程内存取得的真实请求：
+ *   POST /superCowork/sapi/api/v1/chat/completions
+ *   X-Teleai-Run-Unit-Type: tool_call
+ *   {"model":"vision-standard", ...}
+ * 原作者实测：**只**把 run-unit-type 改成 tool_call、模型仍用 chat-pro → 模型回
+ * 「我看不到图片」；必须同时换成 vision-standard 才生效。所以视觉桥调用必须
+ * 「vision-standard + tool_call」成对出现（见 shim.ts describeImage）。
+ *
+ * 它是官方内部工具模型、不出现在 `model-options` 目录里，因此**不进 MODELS 表**，
+ * 也不该出现在用户选择器里。
+ *
+ * ⚠ 旧做法（2026-11-27 起）是让 chat-flash 这个聊天档兼职看图转文字——那是网关
+ *   当时只放行 chat-flash 收图的权宜之计，与官方用法完全不同，现已废弃。
  */
-export const VISION_BRIDGE_MODEL = 'chat-flash'
+export const VISION_BRIDGE_MODEL = 'vision-standard'
+
+/**
+ * 原生能吃图片、不该走视觉桥的档位。
+ *
+ * `chat-flash` 是网关唯一原生放行 `image_url` 内容块的聊天档（实测可用；`chat-pro`
+ * 会随机路由到纯文本后端、`chat-flagship` 直接 400/1210）。对它做视觉桥是**倒退**：
+ * 多花一次上游调用，还把原图降级成一段文字转述。所以桥只服务「不能看图的档位」。
+ *
+ * ⚠ 这份名单只描述**网关入口**的放行情况，与「模型底层有没有视觉」无关。
+ */
+export const NATIVE_IMAGE_MODELS: readonly string[] = ['chat-flash']
+
+/**
+ * 官方视觉模型的最小边限制：任一边 < 14px 的图上游直接回
+ * `Image dimensions are too small`。小于它就不要发（省一次无谓 400）。
+ */
+export const VISION_MIN_IMAGE_EDGE = 14
 
 /** 视觉桥的看图提示词：要求逐字转写，下游模型只能靠这段文字「看」图。 */
 export const VISION_BRIDGE_PROMPT =
@@ -104,11 +130,16 @@ export interface TeleAgentModel {
  *   首次使用若 400/404，先确认官方没把这个尝鲜档下线。
  */
 export const MODELS: readonly TeleAgentModel[] = [
-  // ⚠ 图片声明 2026-11-27 起为「视觉桥」语义：网关只允许 chat-flash 收图
-  //   （实测 chat-pro 1 次收图但模型看不见 + 2 次 400 1210）。shim 对非 flash
-  //   模型的带图请求自动做 flash 看图 → 文字描述替换（见 shim.ts bridgeVision），
-  //   所以全部在售档位都声明 supportsImages: true，DSH 放行附图，
-  //   实际视觉质量以描述转述为准。
+  // ⚠ 图片声明为「转述」语义：**原生放行图片的档位除外**（当前只有 chat-flash，
+  //   见 NATIVE_IMAGE_MODELS），其余档位的带图请求由 shim 先调官方专用视觉模型
+  //   vision-standard 看图 → 文字描述替换（见 shim.ts bridgeVision）。
+  //
+  //   为什么不放行 chat-pro：官方 chat-* 档收图不可靠 —— 实测 chat-pro 1 次收图但
+  //   模型看不见 + 2 次 400 1210（智能路由会随机落到纯文本后端）。失败代价不对称：
+  //   错纳入 → 随机 400 打断会话；错排除 → 多一次视觉调用，但一定可用。
+  //
+  //   全部在售档位都声明 supportsImages: true，DSH 才会放行附图；实际视觉质量
+  //   以转述为准（chat-flash 除外，它看的是原图）。
   { id: 'chat-pro', name: '智能 · x0.6', contextWindow: 1_000_000, maxTokens: 65_536, supportsImages: true, creditsRate: 0.6 },
   { id: 'chat-flagship', name: '旗舰 · x1.0', contextWindow: 1_000_000, maxTokens: 65_536, supportsImages: true, creditsRate: 1.0 },
   { id: 'chat-flash', name: '极速 · x0.2', contextWindow: 1_000_000, maxTokens: 65_536, supportsImages: true, creditsRate: 0.2 },

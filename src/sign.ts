@@ -165,13 +165,19 @@ function cookieHeaderValue(cookies: Record<string, string> | undefined): string 
  *
  * ⚠ `body` 必须与传给 fetch 的字节完全一致：网关会重算 bodyHash。
  *
+ * ⚠ `runUnitType` **不参与签名**（`computeSignature` 只覆盖 signPath / body /
+ *   ts / nonce / appVersion），改它不影响 `X-Superagent-Signature`。
+ *
  * @param args.body 实际发送的请求体原始字符串/Buffer
+ * @param args.runUnitType 上游 run-unit 类型，默认 `agent_loop`（主推理路径）。
+ *   视觉桥调用官方 `image_understanding` 工具时必须传 `tool_call`。
  */
 export function buildInferHeaders(args: {
   credential: SignCredential
   body: string | Buffer
   method?: string
   signPath?: string
+  runUnitType?: 'agent_loop' | 'tool_call'
 }): Record<string, string> {
   const { credential, body } = args
   const token = credential.token
@@ -203,7 +209,7 @@ export function buildInferHeaders(args: {
     'x-superagent-timestamp': String(tsSec),
     'x-teleai-client-type': 'desktop',
     'x-teleai-root-session-id': sessionId,
-    'x-teleai-run-unit-type': 'agent_loop',
+    'x-teleai-run-unit-type': args.runUnitType ?? 'agent_loop',
     'x-teleai-upstream-request-id': randomUUID(),
     'x-token': token,
   }
