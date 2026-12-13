@@ -76,10 +76,10 @@ function maskToken(token: string | undefined): string {
  * 从粘贴内容里提取 X-Token。支持三种形态（懒人友好，按宽松度递进）：
  *
  *   1. 裸 token（`Em9xR4:eyJ…` 两段点分 JWT）
- *   2. cookie 字符串（`…; x-token=Em9xR4:eyJ…; …`）
- *   3. 整条 cURL（`-b '…x-token=…'` 或 `-H 'x-token: …'`，甚至 `X-Token` 头）
+ *   2. cookie 字符串（`…; x-token=…` 或 `operationToken=…`）
+ *   3. 整条 cURL / PowerShell Cookie 脚本
  *
- * 优先取 X-Token 请求头，其次取同名 cookie，最后接受完整的裸 token。
+ * 优先取 X-Token 请求头或 cookie，其次兼容 operationToken，最后接受裸 token。
  * 不把整段 cURL 或 cookie 中其它字段的 JWT 当作 X-Token。
  */
 export function extractToken(pasted: string): string | undefined {
@@ -87,7 +87,16 @@ export function extractToken(pasted: string): string | undefined {
   const boundary = `(?=$|[\\s;'\"])`
   const header = new RegExp(`(?:^|[\\s'\"])x-token:[ \\t]*${shape}${boundary}`, 'i')
   const cookie = new RegExp(`(?:^|[\\s;'\"])x-token=[ \\t]*${shape}${boundary}`, 'i')
-  return header.exec(pasted)?.[1] ?? cookie.exec(pasted)?.[1] ?? new RegExp(`^${shape}$`).exec(pasted.trim())?.[1]
+  const operationToken = new RegExp(`(?:^|[\\s;'\"])operationToken=[ \\t]*${shape}${boundary}`, 'i')
+  const powershellCookie = new RegExp(
+    `(?:System\\.Net\\.)?Cookie\\s*\\(\\s*[\"'](?:x-token|operationToken)[\"']\\s*,\\s*[\"']${shape}${boundary}`,
+    'i',
+  )
+  return header.exec(pasted)?.[1]
+    ?? cookie.exec(pasted)?.[1]
+    ?? operationToken.exec(pasted)?.[1]
+    ?? powershellCookie.exec(pasted)?.[1]
+    ?? new RegExp(`^${shape}$`).exec(pasted.trim())?.[1]
 }
 
 /** 从粘贴内容解析出的伪装材料。 */
@@ -130,12 +139,18 @@ export function extractTraffic(pasted: string): ExtractedTraffic {
   const out: ExtractedTraffic = {}
 
   // 1) cookie：-b '…' / --cookie '…'；也兼容直接粘贴的 cookie 串
+  const normalized = pasted.trim()
+    .replace(/^(?:复制)?cookie(?=\s*:|\s+)/i, '')
+    .replace(/^:\s*/, '')
   const cookieMatch = /(?:-b|--cookie)\s+["']([^"']+)["']/i.exec(pasted)
+  const isCookieString = /^(?:[-!#$%&'*+.^_`|~0-9A-Za-z]+=[^;\r\n]*)(?:;\s*[-!#$%&'*+.^_`|~0-9A-Za-z]+=[^;\r\n]*)*$/.test(normalized)
   const cookieRaw =
-    cookieMatch?.[1] ?? (pasted.includes('curl ') ? undefined : /;\s*[A-Za-z0-9_-]+=/.test(pasted) ? pasted : undefined)
-  if (cookieRaw !== undefined) {
-    const cookies = parseCookies(cookieRaw)
-    if (Object.keys(cookies).length > 0) out.cookies = cookies
+    cookieMatch?.[1] ?? (pasted.includes('curl ') ? undefined : isCookieString ? normalized : undefined)
+  const cookies: Record<string, string> = cookieRaw === undefined ? {} : parseCookies(cookieRaw)
+  const powershellCookie = /(?:System\.Net\.)?Cookie\s*\(\s*["']([^"']+)["']\s*,\s*["']([^"']*)["']/gi
+  for (const match of pasted.matchAll(powershellCookie)) cookies[match[1]!] = match[2]!
+  if (Object.keys(cookies).length > 0) {
+    out.cookies = cookies
   }
 
   // 2) 真实设备 id / 安装 id（官方客户端确实会带这两个头）
@@ -186,23 +201,21 @@ export function registerTeleAgentRoutes(ctx: Context, options: TeleAgentWebOptio
     ctx.webServer.register({
       kind: 'exact',
       path,
+      auth: path === TELEAGENT_LOGIN_PATH ? 'anonymous' : 'required',
       handler: async (req, res) => {
-        const connection = ctx.get('connection') as {
-          requestRejection?: (request: IncomingMessage) => 401 | 403 | undefined
-        } | undefined
-        const rejection = typeof connection?.requestRejection === 'function'
-          ? connection.requestRejection(req)
-          : 503
-        if (rejection !== undefined) {
-          sendJson(res, rejection, { ok: false, error: rejection === 503 ? 'DSH 会话验证不可用' : '无权访问 TeleAgent 设置' })
-          return
+        try {
+          if (req.method !== method) {
+            res.setHeader('allow', method)
+            sendJson(res, 405, { ok: false, error: 'method not allowed' })
+            return
+          }
+          await handler(req, res)
+        } catch (error) {
+          logger?.error('dsh-teleagent-connect: 路由处理失败', { path, error })
+          if (!res.headersSent && !res.destroyed) {
+            sendJson(res, 500, { ok: false, error: 'TeleAgent 请求处理失败，请查看 DSH 日志。' })
+          }
         }
-        if (req.method !== method) {
-          res.setHeader('allow', method)
-          sendJson(res, 405, { ok: false, error: 'method not allowed' })
-          return
-        }
-        await handler(req, res)
       },
     })
 

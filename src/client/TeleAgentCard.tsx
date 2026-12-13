@@ -251,7 +251,12 @@ export function TeleAgentCard(): React.JSX.Element {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ token: pasted.trim() }),
       })
-      const json = (await res.json()) as { ok?: boolean; account?: string; error?: string }
+      let json: { ok?: boolean; account?: string; error?: string }
+      try {
+        json = (await res.json()) as typeof json
+      } catch {
+        throw new Error(`登录接口返回无效响应（HTTP ${res.status}）`)
+      }
       if (json.ok === true) {
         setMessage({ type: 'ok', text: `登录成功：${json.account ?? ''}` })
         setPasted('')
@@ -464,19 +469,18 @@ export function TeleAgentCard(): React.JSX.Element {
             {showLogin && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                 <div style={{ fontSize: 12, color: C.labelSecondary }}>
-                  三种粘贴方式任选其一，插件自动提取 x-token：
+                  粘贴 Cookie、PowerShell 脚本、cURL 或裸 token，插件会自动提取登录凭据：
                   <br />
-                  ① 浏览器登录 <span style={{ ...MONO }}>agent.teleai.com.cn</span> 后，Network 里任一
-                  <span style={{ ...MONO }}> /superCowork/sapi/ </span>请求 → 右键 Copy as cURL，<b>整条粘贴</b>
+                  ① 浏览器登录 <span style={{ ...MONO }}>agent.teleai.com.cn</span> 后，在 Network 里复制 Cookie；也可复制请求的 cURL / PowerShell，<b>整条粘贴</b>
                   <br />
-                  ② 或只复制 Cookie 字符串（含 <span style={{ ...MONO }}>x-token=</span> 的那段）
+                  ② 或只复制含 <span style={{ ...MONO }}>x-token=</span> / <span style={{ ...MONO }}>operationToken=</span> 的 Cookie
                   <br />
                   ③ 或裸 X-Token（<span style={{ ...MONO }}>Em9xR4:eyJ…</span>）
                 </div>
                 <textarea
                   value={pasted}
                   onChange={(e) => setPasted(e.target.value)}
-                  placeholder="粘贴整条 cURL / cookie 字符串 / 裸 X-Token 均可"
+                  placeholder="粘贴 Cookie / PowerShell / cURL / 裸 X-Token 均可"
                   rows={4}
                   style={{ ...INPUT, resize: 'vertical' }}
                   disabled={busy}
