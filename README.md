@@ -95,6 +95,7 @@ chat-flash 带图  → 原图直接发给上游（原生读图）
 - 代价：每张新图多 ~2-5 秒与一次视觉模型调用；被转述的档位「看」到的是文字，
   OCR/图表转写很准，纯视觉细节（色彩渐变等）会降级
 - `vision-standard` 的计费倍率**未知**（未实测）
+- profile 是手工构造的（不走宿主 `resolveProfiles()`）：DSH 0.2.3 起读的 `maxImageBytes` 与 `requestImageBudgetCount`（取 4，单图上限仍 1 MiB）都写在 `src/adapter.ts` 的 `profileFields` 里；漏掉 `requestImageBudgetCount` 会让单图上限算成 `NaN`，带图请求报 `Image request maxImageBytes must be a positive integer.`（`INVALID_ATTACHMENT_REF`）。
 
 ## 登录
 

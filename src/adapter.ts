@@ -132,6 +132,11 @@ export function createTeleAgentAdapter(options: TeleAgentAdapterOptions): TeleAg
     maxRequestImageBytes: 20_971_520,
     requestImagePixelBudget: 4_194_304,
     requestImageMaxBytes: 1_048_576,
+    // 手搓 resolved profile、不走宿主 resolveProfiles()：0.2.3 起读的新名字与
+    // 预算除数都要自己写。缺 `requestImageBudgetCount` 会让单图上限算成 NaN，
+    // 带图请求在附件层抛 `Image request maxImageBytes must be a positive integer.`。
+    maxImageBytes: 1_048_576,
+    requestImageBudgetCount: 4,
     piProvider: provider,
   }
 
